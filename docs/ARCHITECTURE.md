@@ -129,8 +129,14 @@ behaviour, progress reporting and cancellation for free.
 | `f0f1f3` | F0, F1, F3 | 16-bit (needs ST-LINK WRITEMEM_16BIT: V2 ≥ J26, any V3) |
 | `f2f4f7` | F2, F4, F7 | 32-bit, sector erase (PSIZE=x32) |
 | `g0g4l4wb` | G0, G4, L4, WB, WL | 64-bit double word, page erase |
+| `h7` | H72x/73x, H74x/75x, H7A3/B3/B0 | 256-bit (H7A/B: 128-bit) flash word, sector erase, per-bank registers |
 
-Others (H7, L0/L1, U5, L5) → use UART or DFU in v1; new drivers plug in via
+H7 notes: bank 2 always starts at `0x08100000`, so 1 MB dual-bank parts have a hole
+that the geometry models (writes into it are refused). Each flash word goes in its own
+transfer and QW is polled before the next, so the write buffer can never overflow;
+all-`0xFF` words are skipped. The core is reset-halted first so caches are off.
+
+Others (L0/L1, U5, L5) → use UART or DFU; new drivers plug in via
 `FlashDriver` without changing anything else.
 
 ## 6. Windows vs Linux setup
@@ -171,5 +177,6 @@ The app detects missing APIs and shows these instructions in-page.
 | 1 | Formats, device DB, UART bootloader, simulator, full UI | done |
 | 2 | USB DFU (DfuSe) | done (needs hardware validation) |
 | 3 | ST-LINK SWD + F0/F1/F3, F2/F4/F7, G0/G4/L4/WB drivers | done (needs hardware validation) |
-| 4 | Option-byte editor, H7/L0/L1/U5 drivers, SWD speed setting, PWA/offline | planned |
+| 3b | ST-LINK H7 driver (H72x/73x, H74x/75x, H7A3/B3/B0) | done (needs hardware validation) |
+| 4 | Option-byte editor, L0/L1/L5/U5 drivers, SWD speed setting, PWA/offline | planned |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |

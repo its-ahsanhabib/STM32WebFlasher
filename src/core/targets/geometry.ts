@@ -67,12 +67,46 @@ export function f7SmallLayout(total: number): FlashGeometry {
   return fromSizes(pattern(total, [16 * K, 16 * K, 16 * K, 16 * K, 64 * K], 128 * K));
 }
 
+/** STM32H7 bank 2 always starts here, even on parts with less than 2 MB. */
+export const H7_BANK2 = 0x08100000;
+
+/**
+ * STM32H7 layout. Dual-bank parts split the flash evenly; bank 2 sits at 0x08100000,
+ * so parts below 2 MB have a hole after bank 1. Bank-2 sector indices continue from
+ * a full bank (H74x: 8.., H7A3: 128..), the numbering the bootloader uses.
+ */
+export function h7Layout(total: number, sectorSize: number, dualBank: boolean): FlashGeometry {
+  if (!dualBank || total <= sectorSize) return uniform(total, sectorSize);
+  const bankBytes = total / 2;
+  const n = Math.max(1, Math.ceil(bankBytes / sectorSize));
+  const b1 = fromSizes(new Array(n).fill(sectorSize), FLASH_BASE, 0);
+  const b2 = fromSizes(new Array(n).fill(sectorSize), H7_BANK2, (H7_BANK2 - FLASH_BASE) / sectorSize);
+  return { base: FLASH_BASE, size: total, sectors: [...b1.sectors, ...b2.sectors] };
+}
+
+/** End address of the contiguous flash region starting at `geo.base`. */
+export function contiguousEnd(geo: FlashGeometry): number {
+  let end = geo.base;
+  for (const s of geo.sectors) {
+    if (s.address !== end) break;
+    end += s.size;
+  }
+  return end;
+}
+
 export function sectorAt(geo: FlashGeometry, address: number): Sector | undefined {
   return geo.sectors.find((s) => address >= s.address && address < s.address + s.size);
 }
 
+/** True when every byte of the range lies inside a sector (holes between banks count as outside). */
 export function inFlash(geo: FlashGeometry, address: number, length: number): boolean {
-  return address >= geo.base && address + length <= geo.base + geo.size;
+  let a = address;
+  const end = address + length;
+  for (const s of geo.sectors) {
+    if (a >= end) break;
+    if (a >= s.address && a < s.address + s.size) a = s.address + s.size;
+  }
+  return a >= end;
 }
 
 /** Throw if any image byte falls outside flash. */
@@ -81,7 +115,7 @@ export function assertImageInFlash(geo: FlashGeometry, image: MemoryImage): void
     if (!inFlash(geo, s.address, s.data.length)) {
       throw new Error(
         `Data at ${addr(s.address)}..${addr(s.address + s.data.length - 1)} is outside flash ` +
-          `(${addr(geo.base)}..${addr(geo.base + geo.size - 1)})`,
+          `(${describeFlash(geo)})`,
       );
     }
   }
@@ -97,4 +131,20 @@ export function planErase(geo: FlashGeometry, image: MemoryImage): Sector[] {
     }
   }
   return [...hit.values()].sort((a, b) => a.address - b.address);
+}
+
+/** "0x08000000..0x080FFFFF" or, with a hole, "0x08000000..0x0807FFFF, 0x08100000..0x0817FFFF". */
+export function describeFlash(geo: FlashGeometry): string {
+  const parts: string[] = [];
+  let start = -1;
+  let end = -1;
+  for (const s of geo.sectors) {
+    if (s.address !== end) {
+      if (start >= 0) parts.push(`${addr(start)}..${addr(end - 1)}`);
+      start = s.address;
+    }
+    end = s.address + s.size;
+  }
+  if (start >= 0) parts.push(`${addr(start)}..${addr(end - 1)}`);
+  return parts.join(', ');
 }

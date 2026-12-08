@@ -5,6 +5,7 @@ import { readMemory } from '../core/flasher/operations';
 import { addr, hex32, parseNumber } from '../core/util/bytes';
 import { MemoryImage, writeIntelHex } from '../core/formats';
 import { download } from './download';
+import { contiguousEnd, describeFlash } from '../core/targets/geometry';
 
 export function MemoryView({ f }: { f: Flasher }) {
   const [address, setAddress] = useState('0x08000000');
@@ -28,8 +29,13 @@ export function MemoryView({ f }: { f: Flasher }) {
 
   const readAll = () => {
     if (!f.target) return;
-    setAddress(addr(f.target.flash.base));
-    setSize('0x' + f.target.flash.size.toString(16).toUpperCase());
+    const geo = f.target.flash;
+    const end = contiguousEnd(geo);
+    setAddress(addr(geo.base));
+    setSize('0x' + (end - geo.base).toString(16).toUpperCase());
+    if (end - geo.base < geo.size) {
+      f.logger.info(`Flash is split into banks (${describeFlash(geo)}); selected bank 1. Read bank 2 by its address.`);
+    }
   };
 
   const save = (kind: 'bin' | 'hex') => {

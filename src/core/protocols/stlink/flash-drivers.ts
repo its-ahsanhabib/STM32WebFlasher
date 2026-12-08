@@ -1,8 +1,11 @@
 import { addr as fmtAddr, sleep } from '../../util/bytes';
 import { FlasherError, throwIfAborted, UnsupportedError } from '../../util/errors';
 import { DeviceInfo } from '../../targets/devices';
-import { FlashGeometry, Sector } from '../../targets/geometry';
+import { FLASH_BASE, FlashGeometry, H7_BANK2, Sector } from '../../targets/geometry';
 import { MAX_RW, StLink } from './stlink';
+
+/** The debug-probe operations the flash drivers need (StLink implements it; tests fake it). */
+export type DebugAccess = Pick<StLink, 'readReg32' | 'writeReg32' | 'writeMem32' | 'writeMem16'>;
 
 const KEY1 = 0x45670123;
 const KEY2 = 0xcdef89ab;
@@ -20,7 +23,7 @@ export interface FlashDriver {
 
 abstract class BaseDriver implements FlashDriver {
   abstract readonly unit: number;
-  constructor(protected st: StLink) {}
+  constructor(protected st: DebugAccess) {}
   abstract unlock(): Promise<void>;
   abstract lock(): Promise<void>;
   abstract massErase(): Promise<void>;
@@ -56,7 +59,7 @@ class F0F1F3Driver extends BaseDriver {
   private static readonly BSY = 1 << 0;
   private static readonly ERR = (1 << 2) | (1 << 4);
 
-  constructor(st: StLink, private dualBank: boolean) {
+  constructor(st: DebugAccess, private dualBank: boolean) {
     super(st);
   }
   private regs(a: number) {
@@ -127,7 +130,7 @@ class F2F4F7Driver extends BaseDriver {
   private static readonly ERR = 0xf2;
   private static readonly PSIZE32 = 2 << 8;
 
-  constructor(st: StLink, private dualBank: boolean) {
+  constructor(st: DebugAccess, private dualBank: boolean) {
     super(st);
   }
   async unlock() {
@@ -188,7 +191,7 @@ class G0G4L4Driver extends BaseDriver {
   private static readonly BSY = (1 << 16) | (1 << 18); // BSY | CFGBSY (where present)
   private static readonly ERR = 0x3fa;
 
-  constructor(st: StLink, private cfg: G4Cfg) {
+  constructor(st: DebugAccess, private cfg: G4Cfg) {
     super(st);
     this.KEYR = cfg.base + 0x08;
     this.SR = cfg.base + 0x10;
@@ -241,8 +244,125 @@ class G0G4L4Driver extends BaseDriver {
   }
 }
 
+interface H7Cfg {
+  /** Flash word in bytes: 32 (H74x/H75x, H72x/H73x) or 16 (H7A3/H7B3/H7B0). */
+  word: 16 | 32;
+  sectorSize: number;
+  dualBank: boolean;
+  /** Register layout of FLASH_CR: 'h74' (H74x/H72x) or 'h7a' (H7A3/H7B). */
+  cr: 'h74' | 'h7a';
+}
+
+/**
+ * STM32H7: one register set per bank (bank 2 at +0x100), sector erase, programming in
+ * whole flash words. Each word is written in its own transfer and QW is polled before the
+ * next one, so the write buffer never overflows. Words that are all 0xFF are skipped.
+ */
+class H7Driver extends BaseDriver {
+  readonly unit: number;
+  private static readonly BASE = 0x52002000;
+  private static readonly LOCK = 1 << 0;
+  private static readonly PG = 1 << 1;
+  private static readonly SER = 1 << 2;
+  private static readonly BER = 1 << 3;
+  /** BSY | WBNE | QW */
+  private static readonly BUSY = 0x7;
+  /** WRPERR PGSERR STRBERR INCERR OPERR RDPERR (ECC read errors are not programming failures). */
+  private static readonly ERR = 0x00ee0000;
+  /** All clearable flags in FLASH_CCR. */
+  private static readonly CLEAR = 0x0fef0000;
+  private readonly psize: number;
+  private readonly start: number;
+  private readonly snbShift: number;
+
+  constructor(st: DebugAccess, private cfg: H7Cfg) {
+    super(st);
+    this.unit = cfg.word;
+    if (cfg.cr === 'h74') {
+      this.psize = 2 << 4; // x32 parallelism: valid over the whole 1.62-3.6 V range
+      this.start = 1 << 7;
+      this.snbShift = 8;
+    } else {
+      this.psize = 0; // no PSIZE field on H7A3/H7B
+      this.start = 1 << 5;
+      this.snbShift = 6;
+    }
+  }
+
+  private bankOf(a: number): 0 | 1 {
+    return this.cfg.dualBank && a >= H7_BANK2 ? 1 : 0;
+  }
+  private regs(bank: 0 | 1) {
+    const b = H7Driver.BASE + bank * 0x100;
+    return { KEYR: b + 0x04, CR: b + 0x0c, SR: b + 0x10, CCR: b + 0x14 };
+  }
+  private banks(): (0 | 1)[] {
+    return this.cfg.dualBank ? [0, 1] : [0];
+  }
+
+  async unlock() {
+    for (const b of this.banks()) {
+      const r = this.regs(b);
+      await this.unlockWith(r.KEYR, r.CR, H7Driver.LOCK);
+    }
+  }
+  async lock() {
+    for (const b of this.banks()) await this.st.writeReg32(this.regs(b).CR, H7Driver.LOCK);
+  }
+
+  async massErase() {
+    for (const b of this.banks()) {
+      const r = this.regs(b);
+      await this.st.writeReg32(r.CCR, H7Driver.CLEAR);
+      const cr = H7Driver.BER | this.psize;
+      await this.st.writeReg32(r.CR, cr);
+      await this.st.writeReg32(r.CR, cr | this.start);
+      await this.waitReady(r.SR, H7Driver.BUSY, H7Driver.ERR, 180_000, `bank ${b + 1} erase`);
+      await this.st.writeReg32(r.CR, 0);
+    }
+  }
+
+  async eraseSector(s: Sector) {
+    const bank = this.bankOf(s.address);
+    const r = this.regs(bank);
+    const local = Math.floor((s.address - (bank ? H7_BANK2 : FLASH_BASE)) / this.cfg.sectorSize);
+    await this.st.writeReg32(r.CCR, H7Driver.CLEAR);
+    const cr = H7Driver.SER | this.psize | (local << this.snbShift);
+    await this.st.writeReg32(r.CR, cr);
+    await this.st.writeReg32(r.CR, cr | this.start);
+    await this.waitReady(r.SR, H7Driver.BUSY, H7Driver.ERR, 30_000, `erase bank ${bank + 1} sector ${local}`);
+    await this.st.writeReg32(r.CR, 0);
+  }
+
+  async program(a: number, data: Uint8Array, onBytes?: (n: number) => void, signal?: AbortSignal) {
+    const w = this.cfg.word;
+    if (a % w || data.length % w) {
+      throw new FlasherError(`STM32H7 writes must be whole ${w}-byte flash words (got ${fmtAddr(a)}, ${data.length} B)`);
+    }
+    for (const b of this.banks()) {
+      const r = this.regs(b);
+      await this.st.writeReg32(r.CCR, H7Driver.CLEAR);
+      await this.st.writeReg32(r.CR, H7Driver.PG | this.psize);
+    }
+    try {
+      for (let o = 0; o < data.length; o += w) {
+        throwIfAborted(signal);
+        const word = data.subarray(o, o + w);
+        if (word.some((x) => x !== 0xff)) {
+          const cur = a + o;
+          await this.st.writeMem32(cur, word);
+          await this.waitReady(this.regs(this.bankOf(cur)).SR, H7Driver.BUSY, H7Driver.ERR, 1_000, `program at ${fmtAddr(cur)}`);
+        }
+        onBytes?.(o + w);
+      }
+    } finally {
+      for (const b of this.banks()) await this.st.writeReg32(this.regs(b).CR, 0).catch(() => undefined);
+    }
+  }
+}
+
 /** Pick the flash driver for a detected device. */
-export function createFlashDriver(st: StLink, dev: DeviceInfo, geo: FlashGeometry): FlashDriver {
+export function createFlashDriver(st: DebugAccess, dev: DeviceInfo, geo: FlashGeometry): FlashDriver {
   const K = 1024;
   switch (dev.family) {
     case 'F0':
@@ -275,6 +395,11 @@ export function createFlashDriver(st: StLink, dev: DeviceInfo, geo: FlashGeometr
         bkerBit: 11,
         bankSize: [0x415, 0x461, 0x470, 0x471].includes(dev.pid) ? geo.size / 2 : undefined,
       });
+    case 'H7': {
+      const dualBank = geo.sectors.some((x) => x.address >= H7_BANK2);
+      if (dev.pid === 0x480) return new H7Driver(st, { word: 16, sectorSize: 8 * K, dualBank, cr: 'h7a' });
+      return new H7Driver(st, { word: 32, sectorSize: 128 * K, dualBank, cr: 'h74' });
+    }
     case 'WB':
     case 'WL':
       return new G0G4L4Driver(st, { base: 0x58004000, pageSize: geo.sectors[0]?.size ?? 4 * K, bkerBit: 11 });

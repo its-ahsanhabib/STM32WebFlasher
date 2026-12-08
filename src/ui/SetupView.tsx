@@ -60,7 +60,8 @@ export function SetupView() {
           <tr><td>F0, F1, F3</td><td className="ok">yes</td><td className="ok">yes (V2 firmware ≥ J26 or V3)</td></tr>
           <tr><td>F2, F4, F7</td><td className="ok">yes</td><td className="ok">yes (3.3 V target)</td></tr>
           <tr><td>G0, C0, G4, L4, WB, WL</td><td className="ok">yes</td><td className="ok">yes</td></tr>
-          <tr><td>H7, L0, L1, L5, U5</td><td className="ok">yes</td><td className="bad">planned — use UART/DFU</td></tr>
+          <tr><td>H7 (H72x/73x, H74x/75x, H7A3/B3/B0)</td><td className="ok">yes</td><td className="ok">yes (word-by-word, slower than UART/DFU)</td></tr>
+          <tr><td>L0, L1, L5, U5</td><td className="ok">yes</td><td className="bad">planned — use UART/DFU</td></tr>
         </tbody>
       </table>
     </div>

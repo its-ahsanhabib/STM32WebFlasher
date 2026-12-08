@@ -1,4 +1,4 @@
-import { f4Layout, f7LargeLayout, f7SmallLayout, FlashGeometry, uniform } from './geometry';
+import { f4Layout, f7LargeLayout, f7SmallLayout, FlashGeometry, h7Layout, uniform } from './geometry';
 
 export type Family =
   | 'C0' | 'F0' | 'F1' | 'F2' | 'F3' | 'F4' | 'F7' | 'G0' | 'G4' | 'H7'
@@ -83,9 +83,9 @@ export const DEVICES: DeviceInfo[] = [
   d(0x469, 'STM32G47x/48x', 'G4', FSZ.G, 512, pages(2)),
   d(0x479, 'STM32G491/4A1', 'G4', FSZ.G, 512, pages(2)),
   // H7
-  d(0x450, 'STM32H74x/75x', 'H7', FSZ.H7, 2048, pages(128)),
-  d(0x480, 'STM32H7A3/7B3', 'H7', FSZ.H7, 2048, (b) => uniform(b, 8 * K)),
-  d(0x483, 'STM32H72x/73x', 'H7', FSZ.H7, 1024, pages(128)),
+  d(0x450, 'STM32H74x/75x', 'H7', FSZ.H7, 2048, (b) => h7Layout(b, 128 * K, true)),
+  d(0x480, 'STM32H7A3/7B3/7B0', 'H7', FSZ.H7, 2048, (b) => h7Layout(b, 8 * K, b > 128 * K)),
+  d(0x483, 'STM32H72x/73x', 'H7', FSZ.H7, 1024, (b) => h7Layout(b, 128 * K, false)),
   // L0
   d(0x457, 'STM32L01x/02x', 'L0', FSZ.L0, 16, (b) => uniform(b, 128)),
   d(0x425, 'STM32L03x/04x', 'L0', FSZ.L0, 32, (b) => uniform(b, 128)),

@@ -93,7 +93,9 @@ export class StlinkProgrammer implements Programmer {
   }
   private async ensureUnlocked() {
     if (!this.unlocked) {
-      await this.s.halt();
+      // H7: reset-halt so caches/MPU are off and no application holds the flash.
+      if (this.dev?.family === 'H7') await this.s.resetHalt();
+      else await this.s.halt();
       await this.drv.unlock();
       this.unlocked = true;
     }

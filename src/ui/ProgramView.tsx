@@ -4,7 +4,7 @@ import { HexDump } from './HexDump';
 import { EraseMode, program } from '../core/flasher/operations';
 import { FileKind, MemoryImage, parseFirmware } from '../core/formats';
 import { addr, formatSize, parseNumber } from '../core/util/bytes';
-import { planErase } from '../core/targets/geometry';
+import { inFlash, planErase } from '../core/targets/geometry';
 
 interface Loaded {
   name: string;
@@ -166,7 +166,7 @@ export function ProgramView({ f }: { f: Flasher }) {
 function safePlan(geo: Parameters<typeof planErase>[0], image: MemoryImage): string {
   try {
     const s = planErase(geo, image);
-    const outside = image.segments.some((x) => x.address < geo.base || x.address + x.data.length > geo.base + geo.size);
+    const outside = image.segments.some((x) => !inFlash(geo, x.address, x.data.length));
     if (outside) return '⚠ file extends outside flash';
     return `${s.length} sector(s), ${formatSize(s.reduce((n, x) => n + x.size, 0))}`;
   } catch {
