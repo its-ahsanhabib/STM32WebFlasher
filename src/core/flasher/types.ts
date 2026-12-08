@@ -1,5 +1,6 @@
 import { FlashGeometry, Sector } from '../targets/geometry';
 import { Logger } from '../util/log';
+import { OptionBytesAccess } from '../targets/option-bytes';
 
 export type InterfaceKind = 'uart' | 'dfu' | 'stlink' | 'sim';
 
@@ -29,4 +30,6 @@ export interface Programmer {
   /** Start the application (address = flash base / vector table). */
   run(address: number): Promise<void>;
   readoutUnprotect?(): Promise<void>;
+  /** Option-byte access for the connected chip; null when this interface or family has none yet. */
+  readonly optionBytes?: OptionBytesAccess | null;
 }

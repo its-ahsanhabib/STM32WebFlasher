@@ -5,6 +5,8 @@ import { findDevice, DeviceInfo, plausibleFlashKB } from '../targets/devices';
 import { Sector } from '../targets/geometry';
 import { StLink } from '../protocols/stlink/stlink';
 import { createFlashDriver, FlashDriver } from '../protocols/stlink/flash-drivers';
+import { createObDriver } from '../protocols/stlink/option-bytes';
+import { OptionBytesAccess } from '../targets/option-bytes';
 import { DoneFn, Programmer, TargetInfo } from './types';
 
 /** DBGMCU_IDCODE locations, tried in order (Cortex-M3/4/7, M0/M0+, H7, L5/U5). */
@@ -17,6 +19,7 @@ export class StlinkProgrammer implements Programmer {
   private driver: FlashDriver | null = null;
   private dev: DeviceInfo | null = null;
   private unlocked = false;
+  optionBytes: OptionBytesAccess | null = null;
 
   constructor(private device: USBDevice) {}
 
@@ -65,6 +68,18 @@ export class StlinkProgrammer implements Programmer {
       log.warn((e as Error).message);
       this.driver = null;
     }
+    const ob = createObDriver(st, dev);
+    this.optionBytes = ob && {
+      spec: ob.spec,
+      read: () => ob.driver.read(),
+      write: async (v) => {
+        await this.s.halt();
+        const r = await ob.driver.write(v);
+        // The flash controller is locked again (or the chip reset); unlock afresh next time.
+        this.unlocked = false;
+        return r;
+      },
+    };
     log.info(`${st.model.name} ${await st.firmwareString()} → ${dev.name}, ${flashKB} KB flash`);
     return {
       name: dev.name,
@@ -77,6 +92,7 @@ export class StlinkProgrammer implements Programmer {
         ['Target voltage', volts ? `${volts.toFixed(2)} V` : '—'],
         ['Device ID', `0x${hex16(pid)} (rev 0x${hex16(idcode >>> 16)})`],
         ['Flash driver', this.driver ? 'available' : 'not available (read-only)'],
+        ['Option bytes', ob ? ob.spec.title : 'not supported yet'],
       ],
     };
   }

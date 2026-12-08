@@ -58,4 +58,5 @@ src/ui/        React UI
 - Tested in CI against the simulator: UART bootloader protocol, every file format, flash geometry, erase planning, DfuSe layout parsing, verify and cancel. The full UI flow was also exercised in headless Chrome.
 - **Written to spec but not yet tested on real hardware:** the DFU and ST-LINK paths. Report any issue together with the log (Log → Verbose → Save).
 - ST-LINK flash programming covers F0/F1/F3, F2/F4/F7, G0/C0/G4/L4/WB/WL and H7. On L0/L1, L5 and U5 it can only read for now, so use UART or DFU to program those chips.
+- Option bytes (RDP, user configuration, write protection) can be read and edited on the **Option Bytes** tab: over ST-LINK for F0/F1/F2/F3/F4/F7/G0/G4/L4, over UART for F0/F1/F3. RDP level 2 is never written. Checked against the simulator and register models, not yet on hardware.
 - The H7 driver is checked against a register-level model of the H7 flash controller (`tests/h7-driver.test.ts`), not yet on a real H7.

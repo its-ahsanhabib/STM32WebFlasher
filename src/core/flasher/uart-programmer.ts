@@ -5,6 +5,7 @@ import { ByteTransport } from '../transport/types';
 import { findDevice, plausibleFlashKB } from '../targets/devices';
 import { Sector, uniform } from '../targets/geometry';
 import { UartBootloader } from '../protocols/uart/bootloader';
+import { decodeObMem, encodeObMem, OB_MEM_F0F1F3, obSpecFor, OptionBytesAccess } from '../targets/option-bytes';
 import { DoneFn, InterfaceKind, Programmer, TargetInfo } from './types';
 
 export interface BootPins {
@@ -19,6 +20,7 @@ export class UartProgrammer implements Programmer {
   readonly writeUnit = 8;
   private bl!: UartBootloader;
   private log: Logger = nullLogger;
+  optionBytes: OptionBytesAccess | null = null;
 
   constructor(
     readonly kind: InterfaceKind,
@@ -73,6 +75,7 @@ export class UartProgrammer implements Programmer {
       }
     }
     const flash = dev ? dev.layout(flashKB * 1024) : uniform(flashKB * 1024, 1024);
+    this.optionBytes = this.makeObAccess(dev?.family);
     return {
       name: dev?.name ?? `Unknown (PID 0x${hex16(pid)})`,
       family: dev?.family,
@@ -84,6 +87,35 @@ export class UartProgrammer implements Programmer {
         ['Erase command', this.bl.supports(0x44) ? 'Extended (0x44)' : 'Legacy (0x43)'],
         ...(protectedRdp ? ([['Readout protection', 'Active']] as [string, string][]) : []),
       ],
+    };
+  }
+
+  /** F0/F1/F3 option bytes through READ / WRITE MEMORY at 0x1FFFF800. */
+  private makeObAccess(family: Parameters<typeof obSpecFor>[0]): OptionBytesAccess | null {
+    const spec = obSpecFor(family);
+    if (!spec || (spec.id !== 'f1' && spec.id !== 'f0f3')) return null;
+    return {
+      spec,
+      read: async () => {
+        try {
+          const { values, badComplement } = decodeObMem(await this.bl.readMemory(OB_MEM_F0F1F3, 16));
+          if (badComplement.length) this.log.warn(`Option bytes with a bad complement (read as 0xFF by the chip): ${badComplement.join(', ')}`);
+          return values;
+        } catch (e) {
+          if (e instanceof NackError) {
+            throw new FlasherError('The bootloader refused to read the option bytes: readout protection is active. Remove it on the Erase tab first.');
+          }
+          throw e;
+        }
+      },
+      write: async (v) => {
+        // The bootloader erases the option area, writes it and resets the chip.
+        await this.bl.writeMemory(OB_MEM_F0F1F3, encodeObMem(v));
+        this.log.info('Option bytes written; the target resets — re-syncing…');
+        await sleep(500);
+        await this.bl.sync(10);
+        return 'reconnected';
+      },
     };
   }
 

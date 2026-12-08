@@ -15,7 +15,7 @@ The ST-LINK and USB DFU paths are written to spec but have not yet been run on r
 | Branch | `master` (deploys on every push) |
 | Stack | TypeScript 5.6, React 18, Vite 5.4, Vitest 2.1 |
 | Browser APIs | Web Serial (UART), WebUSB (ST-LINK, DFU); Chromium only |
-| Tests | 35 unit and integration tests, all passing, no hardware needed |
+| Tests | 49 unit and integration tests, all passing, no hardware needed |
 | Design doc | [ARCHITECTURE.md](ARCHITECTURE.md) |
 
 ## Architecture
@@ -111,7 +111,7 @@ The largest risk is that no hardware path has run on a real chip, so first use m
 | H7 driver checked only against a model written from the reference manuals | A misread register bit would also be in the model | Test on an H743 and an H7A3 board before announcing H7 support |
 | ST-LINK writes one H7 flash word per USB transfer | H7 programming is slow | Batch words or use a RAM flash loader (task 10) |
 | Chromium only | No Firefox or Safari users | Clear message in the UI; no workaround exists |
-| Option bytes not supported | Cannot change RDP, BOOT config or write protection beyond UART unprotect | Option-byte editor (task 5) |
+| Option-byte writes untested on hardware | A wrong register bit could misconfigure a chip (RDP level 2 is blocked in code) | Bench-test on spare chips first (task 5) |
 | Erase timeouts are fixed values | Large mass erases on slow parts might time out | Per-family timeouts tuned from hardware tests (task 8) |
 | The page has full USB access once the user picks a device | A modified copy of the site could misuse a connected probe | Load it only from the official URL; consider pinned releases |
 
@@ -125,7 +125,7 @@ The next step is a hardware bench test of all three real interfaces (P0); new fe
 | 2 | Bench-test the ST-LINK H7 driver on an H743/H750 and an H7A3/H7B0 board | P0 | Not started | Both banks programmed and verified; sector erase hits only the chosen sector |
 | 3 | Bench-test USB DFU on an F4 or F0/G0 board, including Windows with WinUSB | P0 | Not started | Program, verify and leave-DFU work; layout read correctly from the device |
 | 4 | Bench-test the UART bootloader with a USB-serial adapter, including DTR/RTS auto boot entry | P0 | Not started | Full flow on real silicon; readout unprotect tested on a spare chip |
-| 5 | Option bytes: read and edit RDP, BOOT and write protection (UART, DFU, ST-LINK) | P1 | Not started | UI tab shows decoded option bytes and writes them with a clear warning |
+| 5 | Option bytes: read and edit RDP, BOOT and write protection (UART, DFU, ST-LINK) | P1 | In progress | Done: tab + ST-LINK F0–F4/F7/G0/G4/L4 + UART F0/F1/F3. Left: hardware test, G/L WRP registers, DFU, UART for other families |
 | 6 | ST-LINK flash drivers for L0/L1 | P1 | Not started | Program and verify pass on an L0 and an L1 board |
 | 7 | ST-LINK flash drivers for L5/U5 (non-secure, TrustZone off) | P1 | Not started | Program and verify pass on an L5 or U5 board |
 | 8 | Per-family erase and program timeouts, tuned from bench results | P1 | Not started | No timeout on full mass erase of the largest part in each family |

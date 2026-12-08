@@ -16,7 +16,7 @@ the browser through the Chromium device APIs.
 | G6 | Testable without hardware (built-in simulated target) |
 
 Non-goals (v1): Firefox/Safari (no WebUSB/Web Serial), JTAG, STM8, external-loader
-(QSPI) programming, secure-firmware-install (SFI), option-byte *writing* beyond RDP.
+(QSPI) programming, secure-firmware-install (SFI), setting RDP level 2.
 
 ## 2. Why pure-browser (and not a native agent)
 
@@ -139,6 +139,28 @@ all-`0xFF` words are skipped. The core is reset-halted first so caches are off.
 Others (L0/L1, U5, L5) → use UART or DFU; new drivers plug in via
 `FlashDriver` without changing anything else.
 
+## 5b. Option bytes
+
+`targets/option-bytes.ts` describes each family's option bytes as named registers
+(the values the chip stores) and the fields inside them. Interfaces only read and write
+those registers; decoding, editing and checking are shared.
+
+| Family | Registers | ST-LINK write | UART write |
+|---|---|---|---|
+| F0 / F3 | 8 bytes + complements at 0x1FFFF800 | OPTER, OPTPG, then OBL_LAUNCH (chip resets) | WRITE MEMORY (bootloader resets) |
+| F1 | same | OPTER, OPTPG; applies after reset | WRITE MEMORY (bootloader resets) |
+| F2 / F4 / F7 | FLASH_OPTCR | OPTKEYR, OPTSTRT; applies after reset | not yet |
+| G0 / G4 / L4 | FLASH_OPTR | KEYR + OPTKEYR, OPTSTRT, OBL_LAUNCH | not yet |
+
+Safety rules, enforced in `planObWrite` before anything is written:
+* RDP level 2 is never written, and RDP only takes the standard level-0/1 values.
+* A write starts from the values read and may only change bits of known fields.
+* Lowering RDP (mass erase), raising it, boot-configuration changes, new write
+  protection and NRST-as-GPIO each produce a warning shown in the confirm dialog.
+
+Not covered yet: WRP/PCROP registers on G0/G4/L4, F42x OPTCR1, F7 boot addresses,
+DFU option-byte alt setting, UART for F2/F4/F7/G/L families, H7/L0/L1/L5/U5/WB/WL.
+
 ## 6. Windows vs Linux setup
 
 | | Linux | Windows |
@@ -164,6 +186,9 @@ The app detects missing APIs and shows these instructions in-page.
 * **Protocol integration:** the UART client runs against a byte-accurate
   **simulated bootloader** (`protocols/uart/simulator.ts`) through an in-memory
   transport — full connect → erase → program → verify flows in CI.
+* **Option bytes:** codec and safety rules unit-tested; the UART path runs against the
+  simulator's option area (which loads a bad complement as 0xFF, like the chip); the
+  ST-LINK drivers run against register models of the F1, F4 and G0 flash controllers.
 * **UI demo:** the simulator is selectable as an interface, so the whole UI works
   with no board attached.
 * **Hardware matrix (manual):** Nucleo-F103/F411/G071/L476 over ST-LINK, a
@@ -178,5 +203,6 @@ The app detects missing APIs and shows these instructions in-page.
 | 2 | USB DFU (DfuSe) | done (needs hardware validation) |
 | 3 | ST-LINK SWD + F0/F1/F3, F2/F4/F7, G0/G4/L4/WB drivers | done (needs hardware validation) |
 | 3b | ST-LINK H7 driver (H72x/73x, H74x/75x, H7A3/B3/B0) | done (needs hardware validation) |
-| 4 | Option-byte editor, L0/L1/L5/U5 drivers, SWD speed setting, PWA/offline | planned |
+| 4a | Option-byte editor: F0/F1/F3 (ST-LINK + UART), F2/F4/F7, G0/G4/L4 (ST-LINK) | done (needs hardware validation) |
+| 4 | L0/L1/L5/U5 drivers, more option bytes (WRP on G/L, DFU), SWD speed setting, PWA/offline | planned |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |

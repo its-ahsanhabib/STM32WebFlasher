@@ -27,6 +27,10 @@ export const DEFAULT_SIM: SimOptions = {
 };
 
 const FLASH = 0x0800_0000;
+/** F0/F1/F3 option bytes: [value, ~value] pairs. Modelled for the F1 family (RDP level 0 = 0xA5). */
+const OB = 0x1fff_f800;
+const OB_RDP0 = 0xa5;
+const OB_DEFAULT = [0xa5, 0x5a, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00];
 
 /**
  * A byte-level model of the STM32 UART bootloader. Exposes a ByteTransport
@@ -36,6 +40,10 @@ const FLASH = 0x0800_0000;
 export class SimulatedBootloader {
   readonly opts: SimOptions;
   readonly flash: Uint8Array;
+  /** Option bytes as stored in system memory. */
+  readonly ob = Uint8Array.from(OB_DEFAULT);
+  /** Number of system resets (for tests). */
+  resets = 0;
   /** Last GO address (for tests). */
   lastGo: number | null = null;
 
@@ -47,6 +55,7 @@ export class SimulatedBootloader {
   constructor(opts: Partial<SimOptions> = {}) {
     this.opts = { ...DEFAULT_SIM, ...opts };
     this.flash = new Uint8Array(this.opts.flashKB * 1024).fill(0xff);
+    if (this.opts.readoutProtected) this.ob.set([0x00, 0xff]);
     void this.loop();
   }
 
@@ -75,6 +84,7 @@ export class SimulatedBootloader {
 
   private readByte(a: number): number {
     if (a >= FLASH && a < FLASH + this.flash.length) return this.flash[a - FLASH];
+    if (a >= OB && a < OB + this.ob.length) return this.ob[a - OB];
     const fs = this.opts.flashSizeReg;
     if (a === fs) return this.opts.flashKB & 0xff;
     if (a === fs + 1) return (this.opts.flashKB >> 8) & 0xff;
@@ -97,6 +107,22 @@ export class SimulatedBootloader {
   private erasePage(p: number) {
     const ps = this.opts.pageSize;
     if (p * ps < this.flash.length) this.flash.fill(0xff, p * ps, (p + 1) * ps);
+  }
+
+  /**
+   * WRITE MEMORY to the option area: the bootloader erases all option bytes, programs the
+   * new ones and resets. A byte whose complement does not match loads as 0xFF, which for
+   * RDP means level 1, exactly as on the chip.
+   */
+  private async writeOptionBytes(offset: number, data: Uint8Array) {
+    this.ob.fill(0xff);
+    this.ob.set(data, offset);
+    const rdpOk = (this.ob[0] ^ this.ob[1]) === 0xff;
+    this.opts.readoutProtected = !rdpOk || this.ob[0] !== OB_RDP0;
+    await this.delay();
+    this.reply(ACK);
+    this.resets++;
+    this.synced = false;
   }
 
   private async loop(): Promise<void> {
@@ -166,6 +192,7 @@ export class SimulatedBootloader {
         const data = await this.rx(n + 1);
         const [ck] = await this.rx(1);
         if (xorChecksum(data, n) !== ck) return this.reply(NACK);
+        if (a >= OB && a + data.length <= OB + this.ob.length) return this.writeOptionBytes(a - OB, data);
         if (a < FLASH || a + data.length > FLASH + this.flash.length) return this.reply(NACK);
         await this.delay();
         // NOR flash: programming can only clear bits.
@@ -221,6 +248,8 @@ export class SimulatedBootloader {
         this.reply(ACK);
         this.flash.fill(0xff);
         this.opts.readoutProtected = false;
+        this.ob.set([0xa5, 0x5a]);
+        this.resets++;
         await this.delay();
         this.reply(ACK);
         this.synced = false; // system reset
@@ -228,6 +257,8 @@ export class SimulatedBootloader {
       case CMD.READOUT_PROTECT:
         this.reply(ACK);
         this.opts.readoutProtected = true;
+        this.ob.set([0x00, 0xff]);
+        this.resets++;
         this.reply(ACK);
         this.synced = false;
         return;
