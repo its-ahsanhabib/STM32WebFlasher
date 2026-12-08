@@ -1,0 +1,137 @@
+# STM32 Web Flasher — Handover
+
+As of 2026-12-08 · latest commit `b419acc` (Add ST-LINK flash support for STM32H7)
+
+## Summary
+
+STM32 Web Flasher is a browser-only STM32 programmer, modelled on STM32CubeProgrammer, that runs on Windows and Linux with nothing to install.
+It is live on GitHub Pages and works end to end against its built-in simulator.
+The ST-LINK and USB DFU paths are written to spec but have not yet been run on real boards.
+
+| Item | Value |
+| --- | --- |
+| Live site | https://itsahsan.me/STM32WebFlasher/ |
+| Repository | https://github.com/its-ahsanhabib/STM32WebFlasher |
+| Branch | `master` (deploys on every push) |
+| Stack | TypeScript 5.6, React 18, Vite 5.4, Vitest 2.1 |
+| Browser APIs | Web Serial (UART), WebUSB (ST-LINK, DFU); Chromium only |
+| Tests | 35 unit and integration tests, all passing, no hardware needed |
+| Design doc | [ARCHITECTURE.md](ARCHITECTURE.md) |
+
+## Architecture
+
+The app is static files with no server code: every USB and serial byte is sent by the browser.
+The core under `src/core` uses no framework and is tested in Node; the UI only talks to the `Programmer` interface.
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ React UI (src/ui)                                                    │
+│ Connection panel, Program / Memory / Erase / Setup, log, progress    │
+└──────────────────────────────────┬───────────────────────────────────┘
+┌──────────────────────────────────▼───────────────────────────────────┐
+│ Operations (flasher/operations.ts)                                   │
+│ align, plan erase, program, verify, read, mass erase, run            │
+└──────────────────────────────────┬───────────────────────────────────┘
+┌──────────────────────────────────▼───────────────────────────────────┐
+│ Programmer interface (flasher/types.ts) — one adapter per interface  │
+└──────────────────────────────────┬───────────────────────────────────┘
+┌──────────────────────────────────▼───────────────────────────────────┐
+│ Protocols (src/core/protocols)                                       │
+│  UART bootloader      │ USB DFU (DfuSe)       │ ST-LINK V2/V2-1/V3    │
+│  AN3155 + simulator   │ AN3156, 0483:df11     │ SWD + flash drivers   │
+└──────────────────────────────────┬───────────────────────────────────┘
+┌──────────────────────────────────▼───────────────────────────────────┐
+│ Transport: Web Serial · WebUSB · in-memory (simulator)               │
+└──────────────────────────────────────────────────────────────────────┘
+Shared: formats (HEX/SREC/ELF/BIN → MemoryImage), targets (device PIDs,
+flash geometry, erase planner), util (errors, logger, progress, bytes).
+```
+
+Extension points:
+
+- **New interface:** implement `Programmer` in `src/core/flasher`.
+- **New ST-LINK family:** add a driver in `src/core/protocols/stlink/flash-drivers.ts` and a case in `createFlashDriver`.
+- **New chip:** add its PID and layout in `src/core/targets/devices.ts`.
+
+## Support status
+
+Only the simulator path is proven end to end; every hardware path still needs a first run on a real board.
+
+| Interface | Read | Erase | Program / verify | Run | Validation so far |
+| --- | --- | --- | --- | --- | --- |
+| Simulator (UART model) | yes | yes | yes | yes | CI tests + headless Chrome on the live site |
+| UART bootloader (AN3155) | yes | yes | yes | yes (GO) | Protocol tested against the simulator only |
+| USB DFU (DfuSe) | yes | yes | yes | yes (leave) | Written to spec; layout parser unit-tested |
+| ST-LINK V2 / V2-1 / V3 | yes | per family | per family | yes | Written to spec; H7 driver tested on a register model |
+
+ST-LINK flash programming by family:
+
+| Family | ST-LINK programming | Notes |
+| --- | --- | --- |
+| F0, F1, F3 | yes | 16-bit writes; XL dual bank handled |
+| F2, F4, F7 | yes | x32 PSIZE; bank-2 sectors numbered from 12 |
+| G0, C0, G4, L4, WB, WL | yes | 64-bit double-word writes |
+| H7 (H74x/75x, H72x/73x, H7A3/B3/B0) | yes | 32- or 16-byte flash words; bank 2 fixed at 0x08100000 |
+| L0, L1, L5, U5 | read only | Use UART or DFU to program |
+
+File formats: Intel HEX, Motorola S-record, ELF32 (PT_LOAD at physical address) and raw BIN with a chosen base address.
+
+## Develop, test and deploy
+
+A push to `master` runs tests, builds and deploys to GitHub Pages automatically; there is no manual release step.
+
+| Command | What it does |
+| --- | --- |
+| `npm install` | Install dependencies (Node 18 or later; CI uses Node 20) |
+| `npm run dev` | Dev server at http://localhost:5173 (open in Chrome or Edge) |
+| `npm test` | Vitest: formats, geometry, UART simulator, H7 driver model |
+| `npm run typecheck` | TypeScript strict check of `src` and `tests` |
+| `npm run build` | `tsc` + Vite build into `dist/` (relative asset paths, `base: './'`) |
+
+**CI and hosting.** [.github/workflows/pages.yml](../.github/workflows/pages.yml) runs on push to master/main or by hand: checkout, Node 20, `npm ci`, test, build, upload `dist`, deploy-pages.
+Settings → Pages → Source must stay on **GitHub Actions**; "Deploy from a branch" serves the raw source and shows a blank page.
+The custom domain comes from the account's Pages settings.
+
+**Trying it without hardware.** Choose Simulator → Connect, then drop a `.bin` or `.hex` on the Program tab.
+Simulated targets: F103 (64 KB), G071, and F103 with readout protection.
+
+**Host setup for real boards.**
+
+- Linux: install [udev/49-stm32.rules](udev/49-stm32.rules) into `/etc/udev/rules.d`, reload udev, and add the user to the `dialout` group.
+- Windows: ST-LINK and USB-serial adapters work with their standard drivers. DFU needs WinUSB bound to "STM32 BOOTLOADER" (Zadig).
+- Both: a Chromium browser, served over HTTPS or localhost. Close STM32CubeProgrammer first; it holds the ST-LINK.
+
+## Risks and limitations
+
+The largest risk is that no hardware path has run on a real chip, so first use may expose protocol timing or register mistakes.
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| ST-LINK and DFU never run on hardware | Flashing may fail or stall on first use | Bench-test each interface (tasks 1–4); verbose log + Save to report |
+| H7 driver checked only against a model written from the reference manuals | A misread register bit would also be in the model | Test on an H743 and an H7A3 board before announcing H7 support |
+| ST-LINK writes one H7 flash word per USB transfer | H7 programming is slow | Batch words or use a RAM flash loader (task 10) |
+| Chromium only | No Firefox or Safari users | Clear message in the UI; no workaround exists |
+| Option bytes not supported | Cannot change RDP, BOOT config or write protection beyond UART unprotect | Option-byte editor (task 5) |
+| Erase timeouts are fixed values | Large mass erases on slow parts might time out | Per-family timeouts tuned from hardware tests (task 8) |
+| The page has full USB access once the user picks a device | A modified copy of the site could misuse a connected probe | Load it only from the official URL; consider pinned releases |
+
+## Remaining work
+
+The next step is a hardware bench test of all three real interfaces (P0); new features come after that, starting with option bytes and the missing ST-LINK families.
+
+| # | Task | Priority | Status | Done when |
+| --- | --- | --- | --- | --- |
+| 1 | Bench-test ST-LINK on F103 (Blue Pill), F411/F446 and G0/L4 boards | P0 | Not started | Connect, read, erase, program, verify and run pass on each, on Windows and Linux |
+| 2 | Bench-test the ST-LINK H7 driver on an H743/H750 and an H7A3/H7B0 board | P0 | Not started | Both banks programmed and verified; sector erase hits only the chosen sector |
+| 3 | Bench-test USB DFU on an F4 or F0/G0 board, including Windows with WinUSB | P0 | Not started | Program, verify and leave-DFU work; layout read correctly from the device |
+| 4 | Bench-test the UART bootloader with a USB-serial adapter, including DTR/RTS auto boot entry | P0 | Not started | Full flow on real silicon; readout unprotect tested on a spare chip |
+| 5 | Option bytes: read and edit RDP, BOOT and write protection (UART, DFU, ST-LINK) | P1 | Not started | UI tab shows decoded option bytes and writes them with a clear warning |
+| 6 | ST-LINK flash drivers for L0/L1 | P1 | Not started | Program and verify pass on an L0 and an L1 board |
+| 7 | ST-LINK flash drivers for L5/U5 (non-secure, TrustZone off) | P1 | Not started | Program and verify pass on an L5 or U5 board |
+| 8 | Per-family erase and program timeouts, tuned from bench results | P1 | Not started | No timeout on full mass erase of the largest part in each family |
+| 9 | SWD clock speed selector and connect-under-reset option | P1 | Not started | Targets running low-power firmware connect reliably |
+| 10 | Faster ST-LINK programming: batch writes or a RAM flash loader | P2 | Not started | H7 2 MB program time comparable to DFU |
+| 11 | Installable PWA with offline cache | P2 | Not started | Site installs from Chrome and works with no network |
+| 12 | Browser end-to-end test in CI (headless Chrome + simulator) | P2 | Not started | CI fails if the simulator flow breaks in the built site |
+| 13 | Register-model unit tests for the F0/F1/F3, F2/F4/F7 and G0/G4/L4 drivers, like the H7 test | P2 | Not started | Each driver's erase and program sequence checked in CI |
+| 14 | Versioned releases (tag + changelog) and a hardware compatibility list in the README | P2 | Not started | Every release lists the boards it was tested on |

@@ -41,6 +41,7 @@ The app's **Setup** tab has the full instructions, wiring notes and the ST-LINK 
 ## Architecture
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the design, the protocol notes, the test strategy and the roadmap.
+[docs/HANDOVER.md](docs/HANDOVER.md) has the current status, risks and the prioritised remaining-work list.
 
 ```
 src/core/      framework-free and unit-tested in Node
