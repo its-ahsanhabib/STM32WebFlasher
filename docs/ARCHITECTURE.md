@@ -1,0 +1,175 @@
+# STM32 Web Flasher — Plan & Architecture
+
+A browser-based STM32 programmer, modelled on STM32CubeProgrammer, that runs on
+**Windows and Linux** with no native install. It talks to hardware directly from
+the browser through the Chromium device APIs.
+
+## 1. Goals
+
+| # | Goal |
+|---|------|
+| G1 | Flash, verify, erase, read back STM32 memory from a web page |
+| G2 | Same app on Windows and Linux (Chrome / Edge ≥ 89) |
+| G3 | Three connection paths, like CubeProgrammer: **UART bootloader**, **USB DFU**, **ST-LINK (SWD)** |
+| G4 | Load `.hex`, `.srec/.s19/.mot`, `.elf`, `.bin` |
+| G5 | Zero backend: static files, can be hosted anywhere over HTTPS or run from `localhost` |
+| G6 | Testable without hardware (built-in simulated target) |
+
+Non-goals (v1): Firefox/Safari (no WebUSB/Web Serial), JTAG, STM8, external-loader
+(QSPI) programming, secure-firmware-install (SFI), option-byte *writing* beyond RDP.
+
+## 2. Why pure-browser (and not a native agent)
+
+| Option | Pros | Cons |
+|--------|------|------|
+| **A. Pure browser (WebUSB + Web Serial)** ✅ | No install, one codebase, auto-updates | Chromium only; Windows needs WinUSB driver for DFU |
+| B. Web UI + local native agent (Go/Rust, WebSocket) | Any browser, can wrap STM32_Programmer_CLI | Must ship/sign installers per OS, security surface |
+| C. Electron | Full native access | It is a desktop app, not a web tool |
+
+Decision: **A**. The core is transport-agnostic, so a native-agent transport (B) can be
+added later behind the same `Transport` interface without touching protocols or UI.
+
+## 3. Layered architecture
+
+```
+┌──────────────────────────── UI (React) ─────────────────────────────┐
+│ ConnectionPanel │ TargetInfo │ Memory viewer │ Program │ Erase │ Log │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │  uses
+┌───────────────────────────────▼──────────────────────────────────────┐
+│ Session / Operations  (core/flasher)                                  │
+│   connect · read · erase(plan) · program(image) · verify · go         │
+│   progress events · AbortSignal cancel · erase planner                │
+└───────────────────────────────┬──────────────────────────────────────┘
+                                │  Programmer interface
+┌──────────────┬────────────────▼──────────────┬───────────────────────┐
+│ UART boot    │ USB DFU (DfuSe)               │ ST-LINK v2/v2-1/v3    │
+│ AN3155       │ AN3156 / DFU 1.1              │ SWD + flash drivers   │
+└──────┬───────┴──────────────┬────────────────┴──────────┬────────────┘
+       │ ByteTransport        │ USBDevice                 │ USBDevice
+┌──────▼───────┐   ┌──────────▼─────────┐        ┌────────▼───────────┐
+│ Web Serial   │   │ WebUSB             │        │ WebUSB             │
+│ (+Simulator) │   │                    │        │                    │
+└──────────────┘   └────────────────────┘        └────────────────────┘
+        Side modules: formats/ (hex, srec, elf, bin → MemoryImage)
+                      targets/ (device DB: PID → family, flash layout)
+```
+
+### Source layout
+
+```
+src/
+  core/
+    util/        bytes, errors, logger, progress, abort helpers
+    formats/     MemoryImage + parsers (ihex, srec, elf, bin) + writers (ihex, bin)
+    targets/     device database (AN2606 PIDs), flash geometry, erase planner
+    transport/   SerialTransport (Web Serial), buffered reader with timeouts
+    protocols/
+      uart/      AN3155 bootloader client + simulated bootloader (tests & demo)
+      dfu/       DFU 1.1 / DfuSe client, descriptor + memory-layout parser
+      stlink/    ST-LINK USB protocol, SWD memory access, per-family flash drivers
+    flasher/     Programmer interface, adapters per protocol, Operations
+  ui/            React components & hooks (no protocol logic here)
+```
+
+Rule: `core/` never imports from `ui/` and never touches the DOM, so it can be
+unit-tested in Node and reused (e.g. in a CLI or a native-agent build).
+
+## 4. Key interfaces
+
+```ts
+interface Programmer {
+  readonly kind: 'uart' | 'dfu' | 'stlink' | 'sim';
+  connect(log): Promise<TargetInfo>;   // identify chip, flash geometry
+  disconnect(): Promise<void>;
+  read(addr, len, progress?, signal?): Promise<Uint8Array>;
+  massErase(): Promise<void>;
+  eraseSectors(indices: number[], progress?, signal?): Promise<void>;
+  write(addr, data, progress?, signal?): Promise<void>;
+  go?(addr): Promise<void>;            // run / reset
+  readoutUnprotect?(): Promise<void>;
+}
+interface TargetInfo { name, family, pid?, bootloaderVersion?, flash: FlashGeometry, ... }
+interface FlashGeometry { base, size, sectors: {index, address, size}[] }
+```
+
+`Operations.program(image, opts)` is generic: plan erase → erase → write in chunks →
+verify (read back + compare) → optional go. Every protocol gets the same
+behaviour, progress reporting and cancellation for free.
+
+## 5. Protocol notes
+
+### 5.1 UART bootloader (AN3155) — Web Serial
+* 8 data bits, **even parity**, 1 stop; sync byte `0x7F` → ACK `0x79` / NACK `0x1F`.
+* Commands: Get `00`, GetVersion `01`, GetID `02`, Read `11`, Go `21`, Write `31`,
+  Erase `43`, ExtErase `44`, WriteUnprotect `73`, ReadoutProtect `82`, ReadoutUnprotect `92`.
+* Each command byte is sent with its complement; addresses with XOR checksum.
+* Max 256 bytes per read/write; write length padded to multiple of 4 with `0xFF`.
+* Optional **auto boot entry** via DTR/RTS (`setSignals`): RTS→BOOT0, DTR→NRST
+  (same convention as `stm32flash -i`). Polarity selectable.
+* Flash size read from the device's flash-size register; geometry from device DB.
+
+### 5.2 USB DFU (DfuSe, AN3156) — WebUSB
+* System bootloader enumerates as `0483:df11`, interface class `FE/01`.
+* Memory layout from alt-setting string: `@Internal Flash /0x08000000/04*016Kg,01*064Kg,07*128Kg`.
+* `wTransferSize` from DFU functional descriptor (read raw config descriptor).
+* DfuSe commands in DNLOAD block 0: `21 addr` set pointer, `41 addr` erase page,
+  `41` mass erase, `92` read-unprotect. Data blocks start at wBlockNum 2.
+* Every DNLOAD is followed by GETSTATUS polling honouring `bwPollTimeout`.
+* Leave DFU: set pointer, zero-length DNLOAD, GETSTATUS → manifest → reset.
+
+### 5.3 ST-LINK (SWD) — WebUSB
+* USB `0483:3748` (V2), `374B/3752` (V2-1), `374E/374F/3753/3754/3757` (V3).
+* 16-byte command blocks on bulk OUT, replies on bulk IN.
+* Enter SWD, read DBGMCU_IDCODE (`0xE0042000` / `0x40015800` for M0) → device DB.
+* Halt core via DHCSR, program through flash-controller registers directly:
+
+| Driver | Families | Program unit |
+|--------|----------|--------------|
+| `f0f1f3` | F0, F1, F3 | 16-bit (needs ST-LINK WRITEMEM_16BIT: V2 ≥ J26, any V3) |
+| `f2f4f7` | F2, F4, F7 | 32-bit, sector erase (PSIZE=x32) |
+| `g0g4l4wb` | G0, G4, L4, WB, WL | 64-bit double word, page erase |
+
+Others (H7, L0/L1, U5, L5) → use UART or DFU in v1; new drivers plug in via
+`FlashDriver` without changing anything else.
+
+## 6. Windows vs Linux setup
+
+| | Linux | Windows |
+|---|---|---|
+| Web Serial (UART) | user in `dialout` group | works out of the box (VCP driver) |
+| ST-LINK | udev rule (`docs/udev/49-stm32.rules`) | ST-LINK driver (WinUSB-based) — works |
+| DFU `0483:df11` | udev rule | needs **WinUSB** driver (Zadig, or STM32CubeProgrammer's STM32Bootloader driver) |
+| Browser | Chrome / Chromium / Edge | Chrome / Edge |
+
+The app detects missing APIs and shows these instructions in-page.
+
+## 7. Error handling & safety
+* Typed errors (`ProtocolError`, `TimeoutError`, `NackError`, `CancelledError`) with a
+  human message shown in the log; raw bytes logged at debug level.
+* Every long operation takes an `AbortSignal` (Cancel button).
+* Writes outside the detected flash range are refused before anything is erased.
+* Readout-unprotect and mass erase require explicit confirmation in the UI.
+* Verify-after-program is on by default.
+
+## 8. Testing strategy
+* **Unit (Vitest, Node):** parsers (hex/srec/elf/bin round-trips), erase planner,
+  device DB, DfuSe layout parsing, checksum/framing.
+* **Protocol integration:** the UART client runs against a byte-accurate
+  **simulated bootloader** (`protocols/uart/simulator.ts`) through an in-memory
+  transport — full connect → erase → program → verify flows in CI.
+* **UI demo:** the simulator is selectable as an interface, so the whole UI works
+  with no board attached.
+* **Hardware matrix (manual):** Nucleo-F103/F411/G071/L476 over ST-LINK, a
+  USB-UART adapter on BOOT0, and a DFU-capable F4/F7/G4 board, on Windows and Linux.
+
+## 9. Delivery phases
+
+| Phase | Scope | Status |
+|-------|-------|--------|
+| 0 | Architecture, scaffold, CI-able tests | done |
+| 1 | Formats, device DB, UART bootloader, simulator, full UI | done |
+| 2 | USB DFU (DfuSe) | done (needs hardware validation) |
+| 3 | ST-LINK SWD + F0/F1/F3, F2/F4/F7, G0/G4/L4/WB drivers | done (needs hardware validation) |
+| 4 | Option-byte editor, H7/L0/L1/U5 drivers, SWD speed setting, PWA/offline | planned |
+| 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |
