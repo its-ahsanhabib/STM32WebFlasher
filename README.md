@@ -21,6 +21,12 @@ npm test           # unit + protocol integration tests (no hardware needed)
 npm run build      # static site in dist/ — host on any HTTPS server
 ```
 
+### Deploying to GitHub Pages
+
+Pushing to `master` runs [.github/workflows/pages.yml](.github/workflows/pages.yml), which tests, builds and deploys `dist/`.
+Enable it once under **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+GitHub Pages is served over HTTPS, which Web Serial and WebUSB require.
+
 To try it without a board, pick **Simulator → Connect** and drop any `.bin` or `.hex` file on the Program tab.
 
 ## Requirements
