@@ -8,7 +8,7 @@ tested on; see the [hardware compatibility list](README.md#hardware-compatibilit
 
 Nothing yet.
 
-## 0.1.0 (not tagged yet)
+## 0.1.0 - 2026-12-09
 
 First public version. Tested on hardware: STM32F722RET6 with an ST-LINK/V2-1 (firmware V2J48, Nucleo MB1136 VCP).
 
