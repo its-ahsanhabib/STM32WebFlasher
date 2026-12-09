@@ -1,4 +1,4 @@
-import { hex16 } from '../util/bytes';
+import { hex16, sleep } from '../util/bytes';
 import { FlasherError, throwIfAborted } from '../util/errors';
 import { Logger } from '../util/log';
 import { findDevice, DeviceInfo, plausibleFlashKB } from '../targets/devices';
@@ -15,6 +15,13 @@ import { DoneFn, Programmer, TargetInfo } from './types';
 const IDCODE_ADDRS = [0xe0042000, 0x40015800, 0x5c001000, 0xe0044000];
 
 /** Programmer over an ST-LINK probe using SWD. */
+export interface StlinkOptions {
+  /** SWD clock in kHz (the probe picks the nearest speed it has at or below it). Default: probe default. */
+  swdKhz?: number;
+  /** Hold NRST while attaching and halt at the reset vector, so no firmware runs first. Needs NRST wired. */
+  underReset?: boolean;
+}
+
 export class StlinkProgrammer implements Programmer {
   readonly kind = 'stlink' as const;
   private st: StLink | null = null;
@@ -24,7 +31,10 @@ export class StlinkProgrammer implements Programmer {
   optionBytes: OptionBytesAccess | null = null;
   swo: StlinkSwo | null = null;
 
-  constructor(private device: USBDevice) {}
+  constructor(
+    private device: USBDevice,
+    private opts: StlinkOptions = {},
+  ) {}
 
   get writeUnit(): number {
     return this.driver?.unit ?? 8;
@@ -36,8 +46,32 @@ export class StlinkProgrammer implements Programmer {
     await st.open();
     const volts = await st.targetVoltage().catch(() => 0);
     if (volts && volts < 1.5) log.warn(`Target voltage ${volts.toFixed(2)} V — is the board powered?`);
-    await st.enterSwd();
-    await st.halt();
+    if (this.opts.swdKhz) {
+      const khz = await st.setSwdSpeed(this.opts.swdKhz).catch(() => null);
+      if (khz) log.info(`SWD clock ${khz >= 1000 ? `${khz / 1000} MHz` : `${khz} kHz`}`);
+      else log.warn('This ST-LINK firmware cannot change the SWD clock; using its default. Update the probe firmware to choose a speed.');
+    }
+    if (this.opts.underReset) {
+      // Hold the chip in reset, attach, ask for a halt on the reset vector, then let go.
+      await st.driveNrst(true);
+      await sleep(20);
+      await st.enterSwd();
+      await st.writeReg32(StLink.DHCSR, 0xa05f0003); // C_DEBUGEN | C_HALT
+      const demcr = await st.readReg32(StLink.DEMCR).catch(() => 0);
+      await st.writeReg32(StLink.DEMCR, (demcr | 1) >>> 0); // VC_CORERESET
+      await st.driveNrst(false);
+      await sleep(50);
+      const halted = ((await st.readReg32(StLink.DHCSR).catch(() => 0)) >>> 17) & 1;
+      await st.writeReg32(StLink.DEMCR, (demcr & ~1) >>> 0);
+      if (halted) log.info('Connected under reset: core halted at the reset vector');
+      else {
+        log.warn('Connect under reset: the core did not stop at the reset vector (is NRST wired?). Halting it now.');
+        await st.halt();
+      }
+    } else {
+      await st.enterSwd();
+      await st.halt();
+    }
 
     let idcode = 0;
     for (const a of IDCODE_ADDRS) {

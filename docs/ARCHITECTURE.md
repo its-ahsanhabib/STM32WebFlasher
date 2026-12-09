@@ -136,6 +136,16 @@ that the geometry models (writes into it are refused). Each flash word goes in i
 transfer and QW is polled before the next, so the write buffer can never overflow;
 all-`0xFF` words are skipped. The core is reset-halted first so caches are off.
 
+Connection options (Connection panel, saved per browser):
+
+* **SWD clock.** Set before ENTER_SWD. V2 (firmware J22 or later) takes SWD_SET_FREQ (`0xF2 0x43`)
+  with a divisor from a fixed table (4 MHz … 5 kHz); V3 lists its rates with GET_COM_FREQ
+  (`0xF2 0x62`) and takes SET_COM_FREQ (`0xF2 0x61`, kHz). The nearest rate at or below the
+  request is used; older V2 firmware keeps its default and the log says so.
+* **Connect under reset.** NRST low (DRIVE_NRST `0xF2 0x3C`) → ENTER_SWD → DHCSR debug enable
+  + halt → DEMCR.VC_CORERESET → NRST high → check S_HALT → clear VC_CORERESET. The core stops
+  at the reset vector before firmware can sleep or remap the SWD pins. Needs NRST wired to the probe.
+
 Others (L0/L1, U5, L5) → use UART or DFU; new drivers plug in via
 `FlashDriver` without changing anything else.
 
@@ -187,8 +197,21 @@ SwoView ─ start ─► StlinkSwo (protocols/stlink/swo.ts)
 
 Number ports (int/uint/hex/float32) and `key=value` text are plotted with the shared live plot (see 5d).
 
-Not yet ported from DD-SWOV: DWT profiler (exception trace, PC sampling), ELF
-symbols, ISR markers, recording/replay.
+**Profiler** (`swo/profile.ts`, `ui/ProfilePanel.tsx`). `SwoSession` feeds every DWT PC
+sample to DD-SWOV's `PcProfiler` and every interrupt event to its `ExceptionProfiler`:
+
+* Interrupt events come from ISR markers on port 31 (DD-SWOV `swo_isr_event()`: enter/exit,
+  exception number and DWT_CYCCNT[23:0], unwrapped by `IsrMarkerDecoder`), which are exact and
+  never dropped. Hardware exception trace is used only until the first marker arrives, because
+  the target drops it when the ITM FIFO is full. Port 31 is decoded even when it is hidden.
+* PC sampling is either set up by the firmware or by the tab ("PC sampling", about 1 kHz
+  through DD-SWOV `commandGen`).
+* Names come from the ELF loaded in the Program tab or the panel: functions from the symbol
+  table, IRQ handlers from the vector table (`exceptionName`).
+* Trace gaps (ITM overflow, probe overrun) resync the nesting stack so enter/exit pairs are
+  never matched across lost data.
+
+Not yet ported from DD-SWOV: Gantt timeline, recording/replay.
 
 ## 5d. Serial monitor
 
@@ -264,6 +287,14 @@ The app detects missing APIs and shows these instructions in-page.
 * **Option bytes:** codec and safety rules unit-tested; the UART path runs against the
   simulator's option area (which loads a bad complement as 0xFF, like the chip); the
   ST-LINK drivers run against register models of the F1, F4 and G0 flash controllers.
+* **Flash drivers:** every ST-LINK flash driver (F0/F1/F3, F2/F4/F7, G0/G4/L4, H7) runs against
+  a register-level model of its flash controller (`tests/flash-drivers.test.ts`,
+  `tests/h7-driver.test.ts`): locks, key sequence, erase targets, program size and alignment,
+  dual-bank encodings. Misuse sets the error flags the chip would set.
+* **End to end:** `npm run e2e` (`e2e/smoke.mjs`) serves the built site with `vite preview` and
+  drives it in headless Chrome against the simulators: connect, program + verify, SWO plot and
+  profiler, serial monitor and fault decoder, then offline start from the service worker. CI runs
+  it before every deploy and on pull requests.
 * **UI demo:** the simulator is selectable as an interface, so the whole UI works
   with no board attached.
 * **Hardware matrix (manual):** Nucleo-F103/F411/G071/L476 over ST-LINK, a
@@ -276,11 +307,12 @@ The app detects missing APIs and shows these instructions in-page.
 | 0 | Architecture, scaffold, CI-able tests | done |
 | 1 | Formats, device DB, UART bootloader, simulator, full UI | done |
 | 2 | USB DFU (DfuSe) | done (needs hardware validation) |
-| 3 | ST-LINK SWD + F0/F1/F3, F2/F4/F7, G0/G4/L4/WB drivers | done (needs hardware validation) |
+| 3 | ST-LINK SWD + F0/F1/F3, F2/F4/F7, G0/G4/L4/WB drivers | done (F7 tested on hardware; others need hardware validation) |
 | 3b | ST-LINK H7 driver (H72x/73x, H74x/75x, H7A3/B3/B0) | done (needs hardware validation) |
 | 4a | Option-byte editor: F0/F1/F3 (ST-LINK + UART), F2/F4/F7, G0/G4/L4 (ST-LINK) | done (needs hardware validation) |
-| 4 | L0/L1/L5/U5 drivers, more option bytes (WRP on G/L, DFU), SWD speed setting, PWA/offline | planned |
-| 4b | SWO console over ST-LINK (DD-SWOV decoders) | done (needs hardware validation) |
-| 4c | SWO DWT profiler, ELF symbols in the SWO tab (port from DD-SWOV); SWO plotter done | planned |
+| 4 | L0/L1/L5/U5 drivers, more option bytes (WRP on G/L, DFU) | planned |
+| 4e | SWD clock selector, connect under reset, installable PWA with offline cache | done (SWD options tested on hardware) |
+| 4b | SWO console over ST-LINK (DD-SWOV decoders) | done (tested on an F722) |
+| 4c | SWO plotter, DWT profiler (ISR markers, PC sampling), ELF symbols in the SWO tab | done (tested on an F722) |
 | 4d | Serial monitor with ESP-IDF-style log levels and a plain-text mode | done |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |

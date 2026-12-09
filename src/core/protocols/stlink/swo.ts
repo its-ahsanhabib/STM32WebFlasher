@@ -78,7 +78,7 @@ export class StlinkSwo implements SwoSource {
         timestamps: o.timestamps,
         tsPrescale: 0,
         excTrace: false,
-        pcSampling: false,
+        pcSampling: !!o.pcSampling,
         pcRateHz: 1000,
         syncPackets: true,
         portMask: o.portMask,

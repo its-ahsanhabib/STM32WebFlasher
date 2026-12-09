@@ -14,6 +14,8 @@ export interface SwoStartOptions {
   configureTarget: boolean;
   /** ITM local timestamps (ITM_TCR.TSENA). */
   timestamps: boolean;
+  /** DWT PC sampling (about 1 kHz) for the profiler; needs configureTarget. */
+  pcSampling?: boolean;
   /** ITM_TER: stimulus ports enabled on the target. */
   portMask: number;
   /** Reset the target after setup, so the capture starts at boot. Otherwise the core just resumes. */

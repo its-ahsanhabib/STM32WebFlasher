@@ -1,5 +1,6 @@
 import { ItmDecoder, ItmPacket } from './itmDecoder';
 import { TpiuDeformatter } from './tpiuDeformatter';
+import { MARKER_PORT, SwoProfile } from './profile';
 
 /**
  * Browser-side SWO decoding: raw SWO bytes → (optional TPIU deformatter) → ITM decoder →
@@ -118,12 +119,15 @@ export class SwoSession {
   /** Writes seen per port, hidden ports included. */
   readonly portCounts = new Array<number>(32).fill(0);
   private listeners = new Set<(l: SwoLine) => void>();
+  /** PC-sampling hotspots and interrupt timing. */
+  readonly profile: SwoProfile;
 
   constructor(private readonly opts: SwoSessionOptions) {
     this.maxLines = opts.maxLines ?? 50_000;
     this.types = [...(opts.portTypes ?? defaultPortTypes())];
     this.decoder = new ItmDecoder((p) => this.onPacket(p), { stimulusPages: false });
     this.tpiu = opts.tpiu ? new TpiuDeformatter() : null;
+    this.profile = new SwoProfile(opts.cpuHz);
   }
 
   /** Calls `fn` with every finished line until the returned function is called. */
@@ -142,6 +146,7 @@ export class SwoSession {
   gap(): void {
     this.probeOverruns++;
     this.decoder.markGap();
+    this.profile.resync();
     this.push({ port: -1, text: 'Probe buffer full: SWO data was lost (the page was too busy to read it in time)', t: this.seconds(this.decoder.time), kind: 'event' });
     this.version++;
   }
@@ -221,6 +226,7 @@ export class SwoSession {
     switch (p.type) {
       case 'stim': {
         this.portCounts[p.port]++;
+        if (p.port === MARKER_PORT) this.profile.marker(p.value, p.size, this.seconds(p.time), this.decoder.tsSeen);
         const type = this.portType(p.port);
         if (type === 'hide') break;
         const t = this.seconds(p.time);
@@ -228,8 +234,15 @@ export class SwoSession {
         else this.push({ port: p.port, text: '', t, kind: 'data', value: p.value >>> 0, size: p.size });
         break;
       }
+      case 'pc':
+        this.profile.pc(p.pc, p.sleep);
+        break;
+      case 'exc':
+        this.profile.exception(p.exc, p.fn, this.seconds(p.time));
+        break;
       case 'overflow':
         this.overflows++;
+        this.profile.resync();
         this.push({ port: -1, text: 'ITM overflow: the target dropped trace data', t: this.seconds(this.decoder.time), kind: 'event' });
         break;
       case 'invalid':

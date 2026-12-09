@@ -5,6 +5,7 @@ import { defaultPortTypes, numericValue, PORT_TYPES, PortType, SwoLine, SwoSessi
 import { SeriesStore } from '../core/plot/series';
 import { extractValues } from '../core/monitor/values';
 import { PlotPanel } from './LivePlot';
+import { ProfilePanel } from './ProfilePanel';
 import { SwoSource } from '../core/swo/source';
 import { ClockGuess } from '../core/swo/clock';
 import { stripAnsi } from '../core/swo/ansi';
@@ -52,6 +53,8 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
   const [configure, setConfigure] = useState(true);
   const [timestamps, setTimestamps] = useState(true);
   const [resetTarget, setResetTarget] = useState(false);
+  const [pcSampling, setPcSampling] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   const [running, setRunning] = useState(false);
   const [portFilter, setPortFilter] = useState<number | 'all'>('all');
   const [query, setQuery] = useState('');
@@ -150,7 +153,7 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
     rate.current = { bytes: 0, at: performance.now(), kbps: 0 };
     try {
       const warnings = await source.start(
-        { cpuHz, baud, configureTarget: configure, timestamps, portMask: 0xffffffff, resetTarget },
+        { cpuHz, baud, configureTarget: configure, timestamps, pcSampling: configure && pcSampling, portMask: 0xffffffff, resetTarget },
         (chunk) => s.feed(chunk),
         (e) => {
           f.logger.error(`SWO capture stopped: ${errorMessage(e)}`);
@@ -270,6 +273,7 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
         <div className="checks">
           <label className="check"><input type="checkbox" checked={configure} onChange={(e) => setConfigure(e.target.checked)} disabled={running} />Set up SWO on the target</label>
           <label className="check"><input type="checkbox" checked={timestamps} onChange={(e) => setTimestamps(e.target.checked)} disabled={running || !configure} />ITM timestamps</label>
+          <label className="check" title="DWT PC sampling at about 1 kHz, for the profiler's hotspot table"><input type="checkbox" checked={pcSampling} onChange={(e) => setPcSampling(e.target.checked)} disabled={running || !configure} />PC sampling</label>
           <label className="check"><input type="checkbox" checked={resetTarget} onChange={(e) => setResetTarget(e.target.checked)} disabled={running} />Reset target on start</label>
         </div>
         <span className="grow" />
@@ -316,6 +320,9 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
         <button className={'small' + (showPlot ? ' on' : '')} onClick={() => setShowPlot(!showPlot)} title="Plot int/uint/float32 ports and key=value text">
           📈 Plot{plotStore.current.series.size ? ` (${plotStore.current.series.size})` : ''}
         </button>
+        <button className={'small' + (showProfile ? ' on' : '')} onClick={() => setShowProfile(!showProfile)} title="Interrupt timing (ISR markers on port 31) and PC-sampling hotspots">
+          ⏱ Profile
+        </button>
         <button className="small" onClick={() => s?.clear()} disabled={!s}>Clear</button>
         <button className="small" onClick={exportTxt} disabled={!s?.lines.length}>Export .txt</button>
       </div>
@@ -328,6 +335,8 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
           hint={<>No numbers yet. Ports set to int, uint, hex or float32 are plotted, and <code>key=value</code> in text.</>}
         />
       )}
+
+      {showProfile && <ProfilePanel f={f} profile={s?.profile ?? null} active={active} pcSampling={configure && pcSampling} />}
 
       <div className="swobody mono" ref={body}>
         {!s && <div className="muted swohint">Press Start capture. Firmware writes to ITM stimulus ports (printf → ITM_SendChar on port 0) appear here.</div>}

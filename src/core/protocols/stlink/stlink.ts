@@ -55,6 +55,9 @@ const D = {
   READMEM_16: 0x47,
   WRITEMEM_16: 0x48,
   ENTER_SWD: 0xa3,
+  SWD_SET_FREQ: 0x43,
+  SET_COM_FREQ: 0x61,
+  GET_COM_FREQ: 0x62,
   START_TRACE_RX: 0x40,
   STOP_TRACE_RX: 0x41,
   GET_TRACE_NB: 0x42,
@@ -80,6 +83,17 @@ const STATUS_TEXT: Record<number, string> = {
 };
 
 export const MAX_RW = 1024;
+
+/** ST-LINK/V2 SWD clock (kHz) → SWD_SET_FREQ divisor, as in OpenOCD's stlink driver. */
+export const V2_SWD_SPEEDS: [number, number][] = [
+  [4000, 0], [1800, 1], [1200, 2], [950, 3], [480, 7], [240, 15], [125, 31], [100, 40], [50, 79], [25, 158], [15, 265], [5, 798],
+];
+
+/** The fastest speed in `available` that is not above `khz` (the slowest one when all are faster). */
+export function pickSpeed(available: number[], khz: number): number {
+  const sorted = [...available].sort((a, b) => b - a);
+  return sorted.find((s) => s <= khz) ?? sorted[sorted.length - 1];
+}
 
 /** ST-LINK V2/V2-1/V3 over WebUSB: version, SWD entry, memory and debug-register access. */
 export class StLink {
@@ -207,6 +221,30 @@ export class StLink {
     const a0 = readU32le(b, 0);
     const a1 = readU32le(b, 4);
     return a0 ? (2 * a1 * 1.2) / a0 : 0;
+  }
+
+  /**
+   * Sets the SWD clock; call before enterSwd so the connection itself runs at that speed.
+   * Returns the speed used in kHz, or null when this probe firmware cannot set it (V2 before J22).
+   */
+  async setSwdSpeed(khz: number): Promise<number | null> {
+    if (this.model.v === 3) {
+      const r = await this.cmd([C.DEBUG, D.GET_COM_FREQ, 0], 52);
+      this.check(r[0], 'read SWD speeds');
+      const n = Math.min(r[8], 10);
+      const list = Array.from({ length: n }, (_, i) => readU32le(r, 12 + 4 * i)).filter((x) => x > 0);
+      if (!list.length) return null;
+      const pick = pickSpeed(list, khz);
+      const b = await this.cmd([C.DEBUG, D.SET_COM_FREQ, 0, 0, ...u32le(pick)], 8);
+      this.check(b[0], 'set SWD speed');
+      return pick;
+    }
+    if (this.jtagVersion < 22) return null;
+    const pick = pickSpeed(V2_SWD_SPEEDS.map(([k]) => k), khz);
+    const div = V2_SWD_SPEEDS.find(([k]) => k === pick)![1];
+    const b = await this.cmd([C.DEBUG, D.SWD_SET_FREQ, div & 0xff, div >> 8], 2);
+    this.check(b[0], 'set SWD speed');
+    return pick;
   }
 
   async enterSwd(): Promise<void> {

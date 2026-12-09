@@ -15,7 +15,7 @@ The ST-LINK and USB DFU paths are written to spec but have not yet been run on r
 | Branch | `master` (deploys on every push) |
 | Stack | TypeScript 5.6, React 18, Vite 5.4, Vitest 2.1 |
 | Browser APIs | Web Serial (UART), WebUSB (ST-LINK, DFU); Chromium only |
-| Tests | 176 unit and integration tests, all passing, no hardware needed |
+| Tests | 199 unit and integration tests plus a headless-Chrome end-to-end test, all passing, no hardware needed |
 | Design doc | [ARCHITECTURE.md](ARCHITECTURE.md) |
 
 ## Architecture
@@ -62,7 +62,7 @@ Only the simulator path is proven end to end; every hardware path still needs a 
 | Simulator (UART model) | yes | yes | yes | yes | CI tests + headless Chrome on the live site |
 | UART bootloader (AN3155) | yes | yes | yes | yes (GO) | Protocol tested against the simulator only |
 | USB DFU (DfuSe) | yes | yes | yes | yes (leave) | Written to spec; layout parser unit-tested |
-| ST-LINK V2 / V2-1 / V3 | yes | per family | per family | yes | Written to spec; H7 driver tested on a register model |
+| ST-LINK V2 / V2-1 / V3 | yes | per family | per family | yes | F722 + V2-1 on hardware (program, verify, reset, SWD clock, connect under reset); every driver checked against a register model |
 
 ST-LINK flash programming by family:
 
@@ -88,11 +88,13 @@ A push to `master` runs tests, builds and deploys to GitHub Pages automatically;
 | --- | --- |
 | `npm install` | Install dependencies (Node 18 or later; CI uses Node 20) |
 | `npm run dev` | Dev server at http://localhost:5173 (open in Chrome or Edge) |
-| `npm test` | Vitest: formats, geometry, UART simulator, H7 driver model |
+| `npm test` | Vitest: formats, geometry, UART simulator, flash driver models, SWO, serial monitor |
+| `npm run e2e` | After a build: the built site in headless Chrome against the simulators (`CHROME_PATH`, `E2E_SHOTS=dir` for screenshots) |
 | `npm run typecheck` | TypeScript strict check of `src` and `tests` |
 | `npm run build` | `tsc` + Vite build into `dist/` (relative asset paths, `base: './'`) |
 
-**CI and hosting.** [.github/workflows/pages.yml](../.github/workflows/pages.yml) runs on push to master/main or by hand: checkout, Node 20, `npm ci`, test, build, upload `dist`, deploy-pages.
+**CI and hosting.** [.github/workflows/pages.yml](../.github/workflows/pages.yml) runs on push to master/main or by hand: checkout, Node 20, `npm ci`, test, build, e2e, upload `dist`, deploy-pages. [ci.yml](../.github/workflows/ci.yml) runs test, build and e2e on pull requests and other branches, and uploads screenshots when e2e fails.
+The site is an installable PWA: `public/sw.js` fetches the page network-first and serves hashed assets from its cache, so a release shows up on the next load and the app starts offline.
 Settings → Pages → Source must stay on **GitHub Actions**; "Deploy from a branch" serves the raw source and shows a blank page.
 The custom domain comes from the account's Pages settings.
 
@@ -111,7 +113,7 @@ The largest risk is that no hardware path has run on a real chip, so first use m
 
 | Risk | Impact | Mitigation |
 | --- | --- | --- |
-| ST-LINK and DFU never run on hardware | Flashing may fail or stall on first use | Bench-test each interface (tasks 1–4); verbose log + Save to report |
+| DFU, UART and most ST-LINK families never run on hardware (only F722 over ST-LINK so far) | Flashing may fail or stall on first use | Bench-test each interface (tasks 1–4); verbose log + Save to report |
 | H7 driver checked only against a model written from the reference manuals | A misread register bit would also be in the model | Test on an H743 and an H7A3 board before announcing H7 support |
 | ST-LINK writes one H7 flash word per USB transfer | H7 programming is slow | Batch words or use a RAM flash loader (task 10) |
 | SWO tested on one board only (F722 + ST-LINK/V2-1) | Other families' clock models and STLINK-V3 rates are untested | Finish task 15 on an F4/L4 board and a V3 probe |
@@ -136,13 +138,13 @@ The next step is a hardware bench test of all three real interfaces (P0); new fe
 | 6 | ST-LINK flash drivers for L0/L1 | P1 | Not started | Program and verify pass on an L0 and an L1 board |
 | 7 | ST-LINK flash drivers for L5/U5 (non-secure, TrustZone off) | P1 | Not started | Program and verify pass on an L5 or U5 board |
 | 8 | Per-family erase and program timeouts, tuned from bench results | P1 | Not started | No timeout on full mass erase of the largest part in each family |
-| 9 | SWD clock speed selector and connect-under-reset option | P1 | Not started | Targets running low-power firmware connect reliably |
+| 9 | SWD clock speed selector and connect-under-reset option | P1 | Done 2026-12-09 (F722 + V2-1: 4 MHz 140 KB/s, 480 kHz, 100 kHz; under reset halts at the reset vector). Left: STLINK-V3 rates | Targets running low-power firmware connect reliably |
 | 10 | Faster ST-LINK programming: batch writes or a RAM flash loader | P2 | Not started | H7 2 MB program time comparable to DFU |
-| 11 | Installable PWA with offline cache | P2 | Not started | Site installs from Chrome and works with no network |
-| 12 | Browser end-to-end test in CI (headless Chrome + simulator) | P2 | Not started | CI fails if the simulator flow breaks in the built site |
-| 13 | Register-model unit tests for the F0/F1/F3, F2/F4/F7 and G0/G4/L4 drivers, like the H7 test | P2 | Not started | Each driver's erase and program sequence checked in CI |
-| 14 | Versioned releases (tag + changelog) and a hardware compatibility list in the README | P2 | Not started | Every release lists the boards it was tested on |
+| 11 | Installable PWA with offline cache | P2 | Done 2026-12-09 (e2e test starts the app with the server stopped) | Site installs from Chrome and works with no network |
+| 12 | Browser end-to-end test in CI (headless Chrome + simulator) | P2 | Done 2026-12-09 (`e2e/smoke.mjs`, runs before deploy and on PRs) | CI fails if the simulator flow breaks in the built site |
+| 13 | Register-model unit tests for the F0/F1/F3, F2/F4/F7 and G0/G4/L4 drivers, like the H7 test | P2 | Done 2026-12-09 (`tests/flash-drivers.test.ts`, 17 tests) | Each driver's erase and program sequence checked in CI |
+| 14 | Versioned releases (tag + changelog) and a hardware compatibility list in the README | P2 | In progress: CHANGELOG.md and the README list are written; the v0.1.0 tag is not created yet | Every release lists the boards it was tested on |
 | 15 | Bench-test SWO capture on a Nucleo-F411/F446 and an ST-LINK V3 board | P0 | In progress | Done 2026-12-09 on STM32F722RET6 + ST-LINK/V2-1 (V2J48): clock detected (HSI 16 MHz), 2 Mbaud, 0 invalid/sync losses/overflows, text + float32 + uint ports correct. Left: F4/L4 board, STLINK-V3, reset-on-start |
-| 16 | Port DD-SWOV's plotter, DWT profiler and ELF symbols into the SWO tab | P2 | In progress (plotter done 2026-12-09) | Data ports plot live; exception trace and PC sampling show interrupt and hotspot tables |
+| 16 | Port DD-SWOV's plotter, DWT profiler and ELF symbols into the SWO tab | P2 | Done 2026-12-09 (F722: TIM2/SysTick/TIM3 timing from port-31 markers, hotspots by function from the ELF). Left: Gantt timeline, recording/replay | Data ports plot live; exception trace and PC sampling show interrupt and hotspot tables |
 | 17 | SWO for STM32H7 (SWO unit at 0x5C003000, separate trace clock) | P2 | Not started | printf captured on an H743 Nucleo |
 | 18 | Test the Serial monitor on hardware (ST-LINK VCP and a USB-UART adapter) | P1 | In progress | Done 2026-12-09 on STM32F722 + ST-LINK/V2-1 VCP (MB1136) at 115200: test log lines received and shown. Reset target via ST-LINK checked on the same board. Left: confirm each level badge and plain mode on hardware, auto-reconnect after a real unplug, USB-UART adapter, 921600, 10-minute run. Target: Logs from a board at 115200 and 921600 shown with correct levels, and no lost lines over 10 minutes |

@@ -284,7 +284,21 @@ label.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer;
 .regs td.sym { color: #8ee3a8; }
 .faultaddrs, .faultbody details, .faultbody > .muted { grid-column: 1; }
 .faultbody details pre { margin: 4px 0 0; white-space: pre-wrap; font-size: 11.5px; color: #b7c0cc; }
-.faultpanel, .plotpanel, .rules, .pausebar, .macros { flex: none; }
+.faultpanel, .plotpanel, .profilepanel, .rules, .pausebar, .macros { flex: none; }
+.profilepanel { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; max-height: 45vh; overflow: auto; }
+.profilehead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.profilehead .symsrc { font-size: 12px; }
+.profilecols { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
+.profiletitle { font-weight: 600; margin-bottom: 4px; }
+.profiletitle .muted { font-weight: 400; }
+.proftable { width: 100%; border-collapse: collapse; font-size: 12px; }
+.proftable th { text-align: left; font-weight: 500; color: var(--muted); border-bottom: 1px solid var(--line); padding: 2px 6px; }
+.proftable td { padding: 2px 6px; white-space: nowrap; }
+.proftable td:first-child { max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.proftable tr.activeisr td:first-child { color: var(--accent); }
+.proftable .barcell { width: 30%; }
+.proftable .bar { display: block; height: 8px; border-radius: 2px; background: var(--accent); opacity: .7; }
+.profhint { font-size: 12px; }
 .seriespicker { position: relative; }
 .seriesmenu { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 340px; background: #111821; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
 .seriesmenu-top { display: flex; gap: 6px; }

@@ -7,6 +7,7 @@ import { StlinkProgrammer } from '../core/flasher/stlink-programmer';
 import { requestSerialPort, SerialTransport, isWebSerialSupported } from '../core/transport/serial';
 import { requestDfuDevice, isWebUsbSupported } from '../core/protocols/dfu/dfu';
 import { requestStLink } from '../core/protocols/stlink/stlink';
+import { usePersistent } from './persist';
 import { SimulatedBootloader, SimOptions } from '../core/protocols/uart/simulator';
 import { addr, formatSize, hex16 } from '../core/util/bytes';
 
@@ -32,6 +33,8 @@ export function ConnectionPanel({ f }: { f: Flasher }) {
   const [invBoot0, setInvBoot0] = useState(false);
   const [invReset, setInvReset] = useState(false);
   const [simTarget, setSimTarget] = useState(Object.keys(SIM_TARGETS)[0]);
+  const [swdKhz, setSwdKhz] = usePersistent('stlink.swdKhz', 0, (x) => (typeof x === 'number' ? x : null));
+  const [underReset, setUnderReset] = usePersistent('stlink.underReset', false, (x) => (typeof x === 'boolean' ? x : null));
   const connected = !!f.target;
   const iface = INTERFACES.find((i) => i.id === kind)!;
 
@@ -47,7 +50,7 @@ export function ConnectionPanel({ f }: { f: Flasher }) {
         case 'dfu':
           return new DfuProgrammer(await requestDfuDevice());
         case 'stlink':
-          return new StlinkProgrammer(await requestStLink());
+          return new StlinkProgrammer(await requestStLink(), { swdKhz: swdKhz || undefined, underReset });
         case 'sim': {
           const sim = new SimulatedBootloader({ ...SIM_TARGETS[simTarget], latencyMs: 2 });
           return new UartProgrammer('sim', async () => sim.hostSide);
@@ -109,7 +112,22 @@ export function ConnectionPanel({ f }: { f: Flasher }) {
           </p>
         )}
         {kind === 'stlink' && (
-          <p className="hint">Connect SWDIO, SWCLK, GND (and NRST). Works with ST-LINK/V2, V2-1 (Nucleo/Discovery) and V3.</p>
+          <div className="form">
+            <label>
+              SWD clock
+              <select value={swdKhz} disabled={connected} onChange={(e) => setSwdKhz(Number(e.target.value))}>
+                <option value={0}>Probe default</option>
+                {[24000, 8000, 4000, 1800, 950, 480, 240, 100, 25, 5].map((k) => (
+                  <option key={k} value={k}>{k >= 1000 ? `${k / 1000} MHz` : `${k} kHz`}{k > 4000 ? ' (V3)' : ''}</option>
+                ))}
+              </select>
+            </label>
+            <label className="check" title="Hold NRST while attaching and stop at the reset vector, before the firmware runs. Use it when the chip sleeps, reuses the SWD pins or crashes at start.">
+              <input type="checkbox" checked={underReset} disabled={connected} onChange={(e) => setUnderReset(e.target.checked)} />
+              Connect under reset (needs NRST)
+            </label>
+            <p className="hint">Connect SWDIO, SWCLK, GND (and NRST). Works with ST-LINK/V2, V2-1 (Nucleo/Discovery) and V3. Lower the clock for long wires.</p>
+          </div>
         )}
         {kind === 'sim' && (
           <div className="form">
