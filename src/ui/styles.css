@@ -151,7 +151,6 @@ footer > button { margin: 5px 12px 5px 0; }
 .line.warn { color: var(--warn); }
 .line.error { color: var(--err); }
 
-}
 
 /* Option bytes */
 table.obtable { border-collapse: collapse; width: 100%; font-size: 12.5px; }

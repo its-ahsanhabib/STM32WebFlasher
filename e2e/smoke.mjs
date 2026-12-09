@@ -18,7 +18,8 @@ const page = await browser.newPage();
 await page.setViewport({ width: 1440, height: 1000 });
 const errors = [];
 page.on('pageerror', (e) => errors.push(e.message));
-page.on('console', (m) => m.type() === 'error' && errors.push(m.text()));
+page.on('console', (m) => m.type() === 'error' && errors.push(`${m.text()}${m.location()?.url ? ` (${m.location().url})` : ''}`));
+page.on('requestfailed', (r) => errors.push(`request failed: ${r.url()} ${r.failure()?.errorText ?? ''}`));
 await page.evaluateOnNewDocument(() => localStorage.clear());
 
 let serverOpen = true;
