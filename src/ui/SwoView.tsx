@@ -4,7 +4,8 @@ import { download } from './download';
 import { defaultPortTypes, PORT_TYPES, PortType, SwoLine, SwoSession, SwoStats } from '../core/swo/session';
 import { SwoSource } from '../core/swo/source';
 import { ClockGuess } from '../core/swo/clock';
-import { parseAnsi, stripAnsi } from '../core/swo/ansi';
+import { stripAnsi } from '../core/swo/ansi';
+import { Colored } from './Ansi';
 import { errorMessage } from '../core/util/errors';
 
 /** Most recent lines rendered; older ones stay in the buffer and in exports. */
@@ -17,30 +18,6 @@ const TYPE_LABELS: Record<PortType, string> = {
 
 const fmtTime = (t: number) => t.toFixed(6).padStart(12);
 const mhz = (hz: number) => String(+(hz / 1e6).toFixed(4));
-
-/** Text with the firmware's ANSI colours. */
-function Colored({ text }: { text: string }) {
-  if (text.indexOf('\x1b') < 0) return <>{text}</>;
-  return (
-    <>
-      {parseAnsi(text).map((s, i) => (
-        <span
-          key={i}
-          style={{
-            color: s.fg,
-            background: s.bg,
-            fontWeight: s.bold ? 700 : undefined,
-            opacity: s.dim ? 0.6 : undefined,
-            fontStyle: s.italic ? 'italic' : undefined,
-            textDecoration: s.underline ? 'underline' : undefined,
-          }}
-        >
-          {s.text}
-        </span>
-      ))}
-    </>
-  );
-}
 
 /**
  * SWO console. Stays mounted while other tabs are shown (it is only hidden), so a capture

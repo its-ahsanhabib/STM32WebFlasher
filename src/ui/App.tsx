@@ -6,18 +6,20 @@ import { ProgramView } from './ProgramView';
 import { EraseView } from './EraseView';
 import { OptionBytesView } from './OptionBytesView';
 import { SwoView } from './SwoView';
+import { SerialView } from './SerialView';
 import { SetupView } from './SetupView';
 import { LogPanel } from './LogPanel';
 import { isWebSerialSupported } from '../core/transport/serial';
 import { isWebUsbSupported } from '../core/protocols/dfu/dfu';
 
-type Tab = 'program' | 'memory' | 'erase' | 'ob' | 'swo' | 'setup';
+type Tab = 'program' | 'memory' | 'erase' | 'ob' | 'swo' | 'serial' | 'setup';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'program', label: 'Program', icon: '⇩' },
   { id: 'memory', label: 'Memory', icon: '▦' },
   { id: 'erase', label: 'Erase', icon: '⌫' },
   { id: 'ob', label: 'Option Bytes', icon: '⚑' },
   { id: 'swo', label: 'SWO', icon: '≋' },
+  { id: 'serial', label: 'Serial', icon: '⌨' },
   { id: 'setup', label: 'Setup', icon: '⚙' },
 ];
 
@@ -57,6 +59,7 @@ export function App() {
         {tab === 'erase' && <EraseView f={f} />}
         {tab === 'ob' && <OptionBytesView f={f} />}
         <SwoView f={f} active={tab === 'swo'} />
+        <SerialView f={f} active={tab === 'serial'} />
         {tab === 'setup' && <SetupView />}
       </main>
       <ConnectionPanel f={f} />

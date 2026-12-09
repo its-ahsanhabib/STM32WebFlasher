@@ -188,6 +188,23 @@ SwoView ─ start ─► StlinkSwo (protocols/stlink/swo.ts)
 Not yet ported from DD-SWOV: plotter, DWT profiler (exception trace, PC sampling), ELF
 symbols, ISR markers, recording/replay.
 
+## 5d. Serial monitor
+
+The Serial tab is a UART log console. It opens its own Web Serial port, separate from the
+UART bootloader connection, so it works with any firmware that prints to a UART.
+
+* `monitor/link.ts` opens the port (baud and format such as 8N1/8E1) and pumps reads. It recovers
+  from framing errors and reports an unplugged adapter as a disconnect. The Simulator
+  source produces ESP-IDF-style output so the tab works without hardware.
+* `monitor/session.ts` splits the byte stream into lines (LF, CR or CRLF; UTF-8 sequences split
+  across chunks are kept whole), caps the buffer at 100 000 lines and counts levels and tags.
+* `monitor/logline.ts` finds each line's level: ESP-IDF `E (1234) TAG: msg`, Zephyr `<err>`,
+  a leading `[ERROR]`/`W:`-style marker, or upper-case keywords such as `ERROR`, `WARN` and `HARDFAULT`.
+  ANSI colour codes are removed before matching.
+* The view filters by level (click a chip to show or hide it, double-click to show only that level), "Other"
+  (lines with no level), tag and regex. "Plain text" shows the raw text with ANSI removed and no
+  filters.
+
 ## 6. Windows vs Linux setup
 
 | | Linux | Windows |
@@ -234,4 +251,5 @@ The app detects missing APIs and shows these instructions in-page.
 | 4 | L0/L1/L5/U5 drivers, more option bytes (WRP on G/L, DFU), SWD speed setting, PWA/offline | planned |
 | 4b | SWO console over ST-LINK (DD-SWOV decoders) | done (needs hardware validation) |
 | 4c | SWO plotter, DWT profiler, ELF symbols (port from DD-SWOV) | planned |
+| 4d | Serial monitor with ESP-IDF-style log levels and a plain-text mode | done |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |
