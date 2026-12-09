@@ -118,6 +118,21 @@ try {
     await click('Disconnect', '.view.serial');
   });
 
+  await step('phone width: tabs fit with no sideways scrolling', async () => {
+    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+    for (const tab of ['Program', 'Memory', 'Erase', 'Option Bytes', 'SWO', 'Serial', 'Setup']) {
+      await click(tab, 'nav');
+      await sleep(100);
+      const over = await page.evaluate(() => {
+        const main = document.querySelector('main');
+        return Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, main.scrollWidth - main.clientWidth);
+      });
+      if (over > 0) throw new Error(`${tab} is ${over}px wider than the screen`);
+    }
+    if (SHOTS) await page.screenshot({ path: join(SHOTS, 'phone.png') });
+    await page.setViewport({ width: 1440, height: 1000 });
+  });
+
   await step('installable, and works offline once loaded', async () => {
     const manifest = await page.evaluate(async () => (await fetch(document.querySelector('link[rel=manifest]').href)).json());
     if (!manifest.icons.some((i) => i.sizes === '512x512') || manifest.display !== 'standalone') throw new Error('manifest incomplete');

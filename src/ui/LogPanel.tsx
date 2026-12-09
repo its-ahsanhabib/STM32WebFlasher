@@ -2,13 +2,13 @@ import { useEffect, useRef, useState } from 'react';
 import { Flasher } from './useFlasher';
 import { download } from './download';
 
-export function LogPanel({ f }: { f: Flasher }) {
+export function LogPanel({ f, open, onToggle }: { f: Flasher; open: boolean; onToggle: () => void }) {
   const [verbose, setVerbose] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = box.current;
     if (el) el.scrollTop = el.scrollHeight;
-  }, [f.logs, verbose]);
+  }, [f.logs, verbose, open]);
 
   const shown = verbose ? f.logs : f.logs.filter((l) => l.level !== 'debug');
   const fmt = (d: Date) => d.toTimeString().slice(0, 8) + '.' + String(d.getMilliseconds()).padStart(3, '0');
@@ -25,14 +25,17 @@ export function LogPanel({ f }: { f: Flasher }) {
           Save
         </button>
         <button className="small" onClick={f.clearLog}>Clear</button>
+        <button className="small" onClick={onToggle} aria-expanded={open} title={open ? 'Hide the log' : 'Show the log'}>
+          {open ? '▾ Hide' : '▴ Show'}
+        </button>
       </div>
-      <div className="logbody" ref={box}>
+      {open && <div className="logbody" ref={box}>
         {shown.map((l, i) => (
           <div key={i} className={'line ' + l.level}>
             <span className="t">{fmt(l.time)}</span> {l.message}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   );
 }

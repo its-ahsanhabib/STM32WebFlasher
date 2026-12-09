@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useFlasher } from './useFlasher';
 import { ConnectionPanel } from './ConnectionPanel';
 import { MemoryView } from './MemoryView';
@@ -9,6 +9,7 @@ import { SwoView } from './SwoView';
 import { SerialView } from './SerialView';
 import { SetupView } from './SetupView';
 import { LogPanel } from './LogPanel';
+import { usePersistent } from './persist';
 import { isWebSerialSupported } from '../core/transport/serial';
 import { isWebUsbSupported } from '../core/protocols/dfu/dfu';
 
@@ -26,18 +27,31 @@ const TABS: { id: Tab; label: string; icon: string }[] = [
 export function App() {
   const f = useFlasher();
   const [tab, setTab] = useState<Tab>('program');
+  // On narrow screens the connection panel folds away once connected, and opens from the header.
+  const [sideOpen, setSideOpen] = useState(true);
+  const [logOpen, setLogOpen] = usePersistent('ui.logOpen', true);
+  const connected = !!f.target;
+  useEffect(() => setSideOpen(!connected), [connected]);
   const supported = isWebSerialSupported() || isWebUsbSupported();
   const pct = f.progress && f.progress.total ? Math.round((f.progress.done / f.progress.total) * 100) : 0;
 
   return (
-    <div className="app">
+    <div className={'app' + (sideOpen ? ' side-open' : '') + (logOpen ? '' : ' log-closed')}>
       <header>
         <div className="brand">
           <span className="logo">◆</span> STM32 Web Flasher
         </div>
         <span className="tag">UART · USB DFU · ST-LINK · SWO</span>
         <span className="grow" />
-        {f.target ? <span className="pill ok">Connected · {f.target.name}</span> : <span className="pill">Disconnected</span>}
+        <button
+          className={'pill' + (f.target ? ' ok' : '')}
+          onClick={() => setSideOpen(!sideOpen)}
+          aria-expanded={sideOpen}
+          title={sideOpen ? 'Hide the connection panel' : 'Show the connection panel'}
+        >
+          <span className="pilltext">{f.target ? `Connected · ${f.target.name}` : 'Disconnected'}</span>
+          <span className="pillcaret">{sideOpen ? '▴' : '▾'}</span>
+        </button>
       </header>
       {!supported && (
         <div className="banner">
@@ -47,7 +61,7 @@ export function App() {
       )}
       <nav>
         {TABS.map((t) => (
-          <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={() => setTab(t.id)} title={t.label}>
+          <button key={t.id} className={tab === t.id ? 'on' : ''} onClick={(e) => { setTab(t.id); e.currentTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' }); }} title={t.label}>
             <span className="ico">{t.icon}</span>
             <span>{t.label}</span>
           </button>
@@ -73,7 +87,7 @@ export function App() {
         {f.busy && f.busy !== 'Connecting' && (
           <button className="small" onClick={f.cancel}>Cancel</button>
         )}
-        <LogPanel f={f} />
+        <LogPanel f={f} open={logOpen} onToggle={() => setLogOpen(!logOpen)} />
       </footer>
     </div>
   );
