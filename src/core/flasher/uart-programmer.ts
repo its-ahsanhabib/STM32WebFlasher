@@ -6,6 +6,8 @@ import { findDevice, plausibleFlashKB } from '../targets/devices';
 import { Sector, uniform } from '../targets/geometry';
 import { UartBootloader } from '../protocols/uart/bootloader';
 import { decodeObMem, encodeObMem, OB_MEM_F0F1F3, obSpecFor, OptionBytesAccess } from '../targets/option-bytes';
+import { SimSwoSource } from '../swo/sim-source';
+import { SwoSource } from '../swo/source';
 import { DoneFn, InterfaceKind, Programmer, TargetInfo } from './types';
 
 export interface BootPins {
@@ -21,6 +23,8 @@ export class UartProgrammer implements Programmer {
   private bl!: UartBootloader;
   private log: Logger = nullLogger;
   optionBytes: OptionBytesAccess | null = null;
+  /** UART has no SWO; the simulator offers a pretend stream. */
+  swo: SwoSource | null = null;
 
   constructor(
     readonly kind: InterfaceKind,
@@ -76,6 +80,7 @@ export class UartProgrammer implements Programmer {
     }
     const flash = dev ? dev.layout(flashKB * 1024) : uniform(flashKB * 1024, 1024);
     this.optionBytes = this.makeObAccess(dev?.family);
+    if (this.kind === 'sim') this.swo = new SimSwoSource();
     return {
       name: dev?.name ?? `Unknown (PID 0x${hex16(pid)})`,
       family: dev?.family,
@@ -120,6 +125,7 @@ export class UartProgrammer implements Programmer {
   }
 
   async disconnect(): Promise<void> {
+    await this.swo?.stop();
     await this.t?.close();
     this.t = null;
   }

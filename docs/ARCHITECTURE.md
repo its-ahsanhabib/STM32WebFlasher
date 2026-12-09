@@ -161,6 +161,33 @@ Safety rules, enforced in `planObWrite` before anything is written:
 Not covered yet: WRP/PCROP registers on G0/G4/L4, F42x OPTCR1, F7 boot addresses,
 DFU option-byte alt setting, UART for F2/F4/F7/G/L families, H7/L0/L1/L5/U5/WB/WL.
 
+## 5c. SWO trace
+
+SWO capture needs no debug server. The ST-LINK samples the SWO pin itself, and the page reads
+the bytes over WebUSB.
+
+```
+SwoView ─ start ─► StlinkSwo (protocols/stlink/swo.ts)
+                    1. TPIU/ITM/DWT register writes over SWD (DD-SWOV commandGen)
+                    2. START_TRACE_RX (0xF2 0x40, baud) → resume or reset the core
+                    3. loop: GET_TRACE_NB (0xF2 0x42) → bulk IN on the trace endpoint
+                       (EP 3 on V2, EP 2 on V2-1/V3)
+         ◄─ bytes ─ SwoSession (swo/session.ts): TPIU deformatter → ITM decoder → lines + stats
+```
+
+* The decoders (`swo/itmDecoder.ts`, `tpiuDeformatter.ts` …) are copied from DD-SWOV; see
+  `src/core/swo/README.md` for provenance and how to keep them in sync.
+* `StLink` serialises command/response pairs with a lock, so SWO polling can run while
+  the flash tabs use the probe.
+* `resetHalt` / `resetRun` keep DEMCR.TRCENA, so a reset does not switch trace off.
+* Limits: ST-LINK/V2 and V2-1 capture up to 2 MHz, V3 up to 24 MHz. H7 (separate SWO unit)
+  and Cortex-M0/M0+ (no SWO) are not supported. The TPIU prescaler must hit the
+  baud within 3%, otherwise start is refused.
+* The Simulator offers a simulated ITM stream so the tab works without hardware.
+
+Not yet ported from DD-SWOV: plotter, DWT profiler (exception trace, PC sampling), ELF
+symbols, ISR markers, recording/replay.
+
 ## 6. Windows vs Linux setup
 
 | | Linux | Windows |
@@ -205,4 +232,6 @@ The app detects missing APIs and shows these instructions in-page.
 | 3b | ST-LINK H7 driver (H72x/73x, H74x/75x, H7A3/B3/B0) | done (needs hardware validation) |
 | 4a | Option-byte editor: F0/F1/F3 (ST-LINK + UART), F2/F4/F7, G0/G4/L4 (ST-LINK) | done (needs hardware validation) |
 | 4 | L0/L1/L5/U5 drivers, more option bytes (WRP on G/L, DFU), SWD speed setting, PWA/offline | planned |
+| 4b | SWO console over ST-LINK (DD-SWOV decoders) | done (needs hardware validation) |
+| 4c | SWO plotter, DWT profiler, ELF symbols (port from DD-SWOV) | planned |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |

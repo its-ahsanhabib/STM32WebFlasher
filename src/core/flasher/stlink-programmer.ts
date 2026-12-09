@@ -7,6 +7,8 @@ import { StLink } from '../protocols/stlink/stlink';
 import { createFlashDriver, FlashDriver } from '../protocols/stlink/flash-drivers';
 import { createObDriver } from '../protocols/stlink/option-bytes';
 import { OptionBytesAccess } from '../targets/option-bytes';
+import { StlinkSwo } from '../protocols/stlink/swo';
+import { swoFamilyId } from '../swo/source';
 import { DoneFn, Programmer, TargetInfo } from './types';
 
 /** DBGMCU_IDCODE locations, tried in order (Cortex-M3/4/7, M0/M0+, H7, L5/U5). */
@@ -20,6 +22,7 @@ export class StlinkProgrammer implements Programmer {
   private dev: DeviceInfo | null = null;
   private unlocked = false;
   optionBytes: OptionBytesAccess | null = null;
+  swo: StlinkSwo | null = null;
 
   constructor(private device: USBDevice) {}
 
@@ -80,6 +83,8 @@ export class StlinkProgrammer implements Programmer {
         return r;
       },
     };
+    const fam = swoFamilyId(dev.family);
+    this.swo = StlinkSwo.forProbe(st, fam.id, fam.reason, log);
     log.info(`${st.model.name} ${await st.firmwareString()} → ${dev.name}, ${flashKB} KB flash`);
     return {
       name: dev.name,
@@ -93,6 +98,7 @@ export class StlinkProgrammer implements Programmer {
         ['Device ID', `0x${hex16(pid)} (rev 0x${hex16(idcode >>> 16)})`],
         ['Flash driver', this.driver ? 'available' : 'not available (read-only)'],
         ['Option bytes', ob ? ob.spec.title : 'not supported yet'],
+        ['SWO', this.swo.unavailable ? 'not available' : `up to ${this.swo.maxBaud / 1e6} MHz`],
       ],
     };
   }
@@ -118,6 +124,7 @@ export class StlinkProgrammer implements Programmer {
   }
 
   async disconnect(): Promise<void> {
+    await this.swo?.stop().catch(() => undefined);
     try {
       if (this.unlocked) await this.driver?.lock();
     } catch {

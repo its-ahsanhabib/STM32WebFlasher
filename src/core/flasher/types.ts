@@ -1,6 +1,7 @@
 import { FlashGeometry, Sector } from '../targets/geometry';
 import { Logger } from '../util/log';
 import { OptionBytesAccess } from '../targets/option-bytes';
+import { SwoSource } from '../swo/source';
 
 export type InterfaceKind = 'uart' | 'dfu' | 'stlink' | 'sim';
 
@@ -32,4 +33,6 @@ export interface Programmer {
   readoutUnprotect?(): Promise<void>;
   /** Option-byte access for the connected chip; null when this interface or family has none yet. */
   readonly optionBytes?: OptionBytesAccess | null;
+  /** SWO trace capture; null or absent when this interface cannot capture SWO. */
+  readonly swo?: SwoSource | null;
 }

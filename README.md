@@ -8,6 +8,7 @@ It is modelled on STM32CubeProgrammer and runs entirely in the browser through W
 | **ST-LINK** (V2, V2-1, V3) | WebUSB, SWD | Identify, read, erase, program, verify, reset/run |
 | **UART bootloader** (AN3155) | Web Serial | Same, plus optional DTR/RTS auto boot entry and readout unprotect |
 | **USB DFU** (DfuSe, AN3156) | WebUSB | Same, using the chip's USB system bootloader |
+| **SWO trace** | WebUSB (ST-LINK) | Live ITM console: printf text and values from the target, per-port view, filter, export |
 | **Simulator** | in-memory | Byte-accurate UART bootloader model, for trying the app without hardware |
 
 File formats: Intel HEX, Motorola S-record, ELF (`.elf/.axf/.out`) and raw `.bin` with a start address you choose.
@@ -48,7 +49,8 @@ src/core/      framework-free and unit-tested in Node
   formats/     hex / srec / elf / bin → MemoryImage
   targets/     device database (AN2606 PIDs), flash geometry, erase planner
   transport/   Web Serial transport
-  protocols/   uart (AN3155 + simulator), dfu (DfuSe), stlink (USB protocol + flash drivers)
+  protocols/   uart (AN3155 + simulator), dfu (DfuSe), stlink (USB protocol, flash, option-byte and SWO drivers)
+  swo/         ITM/TPIU decoders from DD-SWOV + browser SWO session
   flasher/     Programmer interface, one adapter per protocol, generic program/verify/erase operations
 src/ui/        React UI
 ```
@@ -59,4 +61,5 @@ src/ui/        React UI
 - **Written to spec but not yet tested on real hardware:** the DFU and ST-LINK paths. Report any issue together with the log (Log → Verbose → Save).
 - ST-LINK flash programming covers F0/F1/F3, F2/F4/F7, G0/C0/G4/L4/WB/WL and H7. On L0/L1, L5 and U5 it can only read for now, so use UART or DFU to program those chips.
 - Option bytes (RDP, user configuration, write protection) can be read and edited on the **Option Bytes** tab: over ST-LINK for F0/F1/F2/F3/F4/F7/G0/G4/L4, over UART for F0/F1/F3. RDP level 2 is never written. Checked against the simulator and register models, not yet on hardware.
+- SWO capture runs straight from the ST-LINK over WebUSB. No OpenOCD is needed. The ITM/TPIU decoders come from [DD-SWOV](https://github.com/its-ahsanhabib/DD-SWOV) (see `src/core/swo/README.md`). Tested against a fake probe and a simulated stream, not yet on hardware. H7 and Cortex-M0/M0+ parts are not supported.
 - The H7 driver is checked against a register-level model of the H7 flash controller (`tests/h7-driver.test.ts`), not yet on a real H7.

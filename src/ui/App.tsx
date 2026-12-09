@@ -5,17 +5,19 @@ import { MemoryView } from './MemoryView';
 import { ProgramView } from './ProgramView';
 import { EraseView } from './EraseView';
 import { OptionBytesView } from './OptionBytesView';
+import { SwoView } from './SwoView';
 import { SetupView } from './SetupView';
 import { LogPanel } from './LogPanel';
 import { isWebSerialSupported } from '../core/transport/serial';
 import { isWebUsbSupported } from '../core/protocols/dfu/dfu';
 
-type Tab = 'program' | 'memory' | 'erase' | 'ob' | 'setup';
+type Tab = 'program' | 'memory' | 'erase' | 'ob' | 'swo' | 'setup';
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'program', label: 'Program', icon: '⇩' },
   { id: 'memory', label: 'Memory', icon: '▦' },
   { id: 'erase', label: 'Erase', icon: '⌫' },
   { id: 'ob', label: 'Option Bytes', icon: '⚑' },
+  { id: 'swo', label: 'SWO', icon: '≋' },
   { id: 'setup', label: 'Setup', icon: '⚙' },
 ];
 
@@ -31,7 +33,7 @@ export function App() {
         <div className="brand">
           <span className="logo">◆</span> STM32 Web Flasher
         </div>
-        <span className="tag">UART · USB DFU · ST-LINK</span>
+        <span className="tag">UART · USB DFU · ST-LINK · SWO</span>
         <span className="grow" />
         {f.target ? <span className="pill ok">Connected · {f.target.name}</span> : <span className="pill">Disconnected</span>}
       </header>
@@ -54,6 +56,7 @@ export function App() {
         {tab === 'memory' && <MemoryView f={f} />}
         {tab === 'erase' && <EraseView f={f} />}
         {tab === 'ob' && <OptionBytesView f={f} />}
+        <SwoView f={f} active={tab === 'swo'} />
         {tab === 'setup' && <SetupView />}
       </main>
       <ConnectionPanel f={f} />

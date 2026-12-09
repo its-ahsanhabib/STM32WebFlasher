@@ -3,15 +3,24 @@ import { FlasherError, ProtocolError, UnsupportedError } from '../../util/errors
 import { Logger, nullLogger } from '../../util/log';
 
 /** USB product IDs of ST-LINK probes and their bulk endpoint numbers. */
-export const STLINK_MODELS: Record<number, { name: string; v: 2 | 3; out: number; in: number }> = {
-  0x3748: { name: 'ST-LINK/V2', v: 2, out: 2, in: 1 },
-  0x374b: { name: 'ST-LINK/V2-1', v: 2, out: 1, in: 1 },
-  0x3752: { name: 'ST-LINK/V2-1', v: 2, out: 1, in: 1 },
-  0x374e: { name: 'STLINK-V3', v: 3, out: 1, in: 1 },
-  0x374f: { name: 'STLINK-V3', v: 3, out: 1, in: 1 },
-  0x3753: { name: 'STLINK-V3', v: 3, out: 1, in: 1 },
-  0x3754: { name: 'STLINK-V3', v: 3, out: 1, in: 1 },
-  0x3757: { name: 'STLINK-V3PWR', v: 3, out: 1, in: 1 },
+export interface StLinkModel {
+  name: string;
+  v: 2 | 3;
+  out: number;
+  in: number;
+  /** Bulk IN endpoint that carries captured SWO bytes. */
+  trace: number;
+}
+
+export const STLINK_MODELS: Record<number, StLinkModel> = {
+  0x3748: { name: 'ST-LINK/V2', v: 2, out: 2, in: 1, trace: 3 },
+  0x374b: { name: 'ST-LINK/V2-1', v: 2, out: 1, in: 1, trace: 2 },
+  0x3752: { name: 'ST-LINK/V2-1', v: 2, out: 1, in: 1, trace: 2 },
+  0x374e: { name: 'STLINK-V3', v: 3, out: 1, in: 1, trace: 2 },
+  0x374f: { name: 'STLINK-V3', v: 3, out: 1, in: 1, trace: 2 },
+  0x3753: { name: 'STLINK-V3', v: 3, out: 1, in: 1, trace: 2 },
+  0x3754: { name: 'STLINK-V3', v: 3, out: 1, in: 1, trace: 2 },
+  0x3757: { name: 'STLINK-V3PWR', v: 3, out: 1, in: 1, trace: 2 },
 };
 
 export const STLINK_FILTERS: USBDeviceFilter[] = Object.keys(STLINK_MODELS).map((pid) => ({
@@ -46,7 +55,14 @@ const D = {
   READMEM_16: 0x47,
   WRITEMEM_16: 0x48,
   ENTER_SWD: 0xa3,
+  START_TRACE_RX: 0x40,
+  STOP_TRACE_RX: 0x41,
+  GET_TRACE_NB: 0x42,
 } as const;
+/** Probe-side SWO buffer size requested when capture starts (as OpenOCD does). */
+const TRACE_BUF = 4096;
+/** DEMCR.TRCENA: keeps DWT/ITM/TPIU powered; cleared only on request. */
+const TRCENA = 1 << 24;
 const MODE = { DFU: 0, MASS: 1, DEBUG: 2, SWIM: 3, BOOTLOADER: 4 } as const;
 const STATUS_OK = 0x80;
 
@@ -67,10 +83,12 @@ export const MAX_RW = 1024;
 
 /** ST-LINK V2/V2-1/V3 over WebUSB: version, SWD entry, memory and debug-register access. */
 export class StLink {
-  readonly model: { name: string; v: 2 | 3; out: number; in: number };
+  readonly model: StLinkModel;
   stlinkVersion = 0;
   jtagVersion = 0;
   private iface = 0;
+  /** Serialises command/response pairs: SWO polling and flash jobs share the command endpoint. */
+  private lock: Promise<unknown> = Promise.resolve();
 
   constructor(readonly device: USBDevice, private log: Logger = nullLogger) {
     const m = STLINK_MODELS[device.productId];
@@ -116,7 +134,13 @@ export class StLink {
   }
 
   // ---- transport ----
-  private async xfer(cmd: number[], inLen: number, outData?: Uint8Array): Promise<Uint8Array> {
+  private xfer(cmd: number[], inLen: number, outData?: Uint8Array): Promise<Uint8Array> {
+    const run = this.lock.then(() => this.xferNow(cmd, inLen, outData));
+    this.lock = run.catch(() => undefined);
+    return run;
+  }
+
+  private async xferNow(cmd: number[], inLen: number, outData?: Uint8Array): Promise<Uint8Array> {
     const frame = new Uint8Array(16);
     frame.set(cmd);
     const w = await this.device.transferOut(this.model.out, frame);
@@ -267,6 +291,30 @@ export class StLink {
   }
 
   // ---- Cortex-M core control ----
+  /** Start sampling the SWO pin at `baud` (the target's TPIU must be set to the same rate). */
+  async startTrace(baud: number): Promise<void> {
+    const b = await this.cmd([C.DEBUG, D.START_TRACE_RX, TRACE_BUF & 0xff, TRACE_BUF >> 8, ...u32le(baud)], 2);
+    this.check(b[0], 'start SWO capture');
+  }
+
+  async stopTrace(): Promise<void> {
+    const b = await this.cmd([C.DEBUG, D.STOP_TRACE_RX], 2);
+    this.check(b[0], 'stop SWO capture');
+  }
+
+  /** Number of captured SWO bytes waiting in the probe. */
+  async traceAvailable(): Promise<number> {
+    const b = await this.cmd([C.DEBUG, D.GET_TRACE_NB], 2);
+    return b[0] | (b[1] << 8);
+  }
+
+  /** Read captured SWO bytes from the trace endpoint (call after traceAvailable). */
+  async readTrace(n: number): Promise<Uint8Array> {
+    const r = await this.device.transferIn(this.model.trace, n);
+    if (r.status !== 'ok' || !r.data) throw new ProtocolError(`ST-LINK SWO read failed: ${r.status}`);
+    return new Uint8Array(r.data.buffer, r.data.byteOffset, r.data.byteLength);
+  }
+
   static readonly DHCSR = 0xe000edf0;
   static readonly DEMCR = 0xe000edfc;
   static readonly AIRCR = 0xe000ed0c;
@@ -278,7 +326,8 @@ export class StLink {
   /** Reset the core and keep it halted at the reset vector. */
   async resetHalt(): Promise<void> {
     await this.writeReg32(StLink.DHCSR, 0xa05f0003);
-    await this.writeReg32(StLink.DEMCR, 0x00000001); // VC_CORERESET
+    const trc = (await this.readReg32(StLink.DEMCR)) & TRCENA;
+    await this.writeReg32(StLink.DEMCR, trc | 0x00000001); // VC_CORERESET
     await this.writeReg32(StLink.AIRCR, 0x05fa0004); // SYSRESETREQ
     for (let i = 0; i < 50; i++) {
       await sleep(10);
@@ -288,12 +337,18 @@ export class StLink {
         /* core still in reset */
       }
     }
-    await this.writeReg32(StLink.DEMCR, 0);
+    await this.writeReg32(StLink.DEMCR, trc);
   }
 
-  /** Reset and let the application run. */
+  /** Resume a halted core. */
+  async run(): Promise<void> {
+    await this.writeReg32(StLink.DHCSR, 0xa05f0001);
+  }
+
+  /** Reset and let the application run. Trace (TRCENA) stays enabled if it was. */
   async resetRun(): Promise<void> {
-    await this.writeReg32(StLink.DEMCR, 0);
+    const trc = (await this.readReg32(StLink.DEMCR).catch(() => 0)) & TRCENA;
+    await this.writeReg32(StLink.DEMCR, trc);
     await this.writeReg32(StLink.AIRCR, 0x05fa0004);
     await sleep(20);
     try {
@@ -302,6 +357,18 @@ export class StLink {
       /* ignore */
     }
   }
+}
+
+// ---- SWO capture (the probe samples the SWO pin as UART and buffers it) ----
+
+/** Highest SWO baud the probe can sample. */
+export function traceMaxHz(st: StLink): number {
+  return st.model.v === 3 ? 24_000_000 : 2_000_000;
+}
+
+/** SWO capture needs the SWD API v2 commands (V2 firmware J13 and later, any V3). */
+export function supportsTrace(st: StLink): boolean {
+  return st.model.v === 3 || st.jtagVersion >= 13;
 }
 
 export async function requestStLink(): Promise<USBDevice> {

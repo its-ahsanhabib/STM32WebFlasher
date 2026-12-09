@@ -53,6 +53,14 @@ export function SetupView() {
         <li>Auto-enter: wire adapter RTS→BOOT0 and DTR→NRST and enable it in the UART options.</li>
       </ul>
 
+      <h3>SWO trace</h3>
+      <ul>
+        <li>Wire the target's SWO pin (PB3 on most STM32) to the ST-LINK SWO input. Nucleo and Discovery boards already have it wired to the on-board ST-LINK.</li>
+        <li>Enter the real CPU clock (HCLK). The TPIU divides it down to the SWO baud, so a wrong clock gives garbage or nothing.</li>
+        <li>Leave "Set up SWO on the target" on unless your firmware configures TPIU/ITM itself. Firmware must still write to the ITM ports (for example <code>ITM_SendChar</code> for printf).</li>
+        <li>ST-LINK/V2 and V2-1 capture up to 2 MHz, STLINK-V3 up to 24 MHz. Not available on Cortex-M0/M0+ parts (F0, G0, C0, L0) or on H7 yet.</li>
+      </ul>
+
       <h3>ST-LINK support matrix</h3>
       <table className="compat">
         <thead><tr><th>Family</th><th>Read</th><th>Erase / Program</th></tr></thead>
