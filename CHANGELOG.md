@@ -6,7 +6,12 @@ tested on; see the [hardware compatibility list](README.md#hardware-compatibilit
 
 ## Unreleased
 
-Nothing yet.
+### Documentation
+- User manual ([docs/USER_MANUAL.md](docs/USER_MANUAL.md), also as a PDF) covering every feature, with screenshots and a demo ELF for a hardware-free tour. `npm run manual:shots` and `npm run manual:pdf` regenerate them.
+
+### Fixed
+- Offline mode: the service worker ignores `Vary` when it looks up cached files, so a server that sends `Vary: Origin` no longer breaks offline loads.
+- A stray brace in the stylesheet (CSS minifier warning).
 
 ## 0.1.0 - 2026-12-09
 

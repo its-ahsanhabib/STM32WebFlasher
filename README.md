@@ -14,6 +14,8 @@ It is modelled on STM32CubeProgrammer and runs entirely in the browser through W
 
 File formats: Intel HEX, Motorola S-record, ELF (`.elf/.axf/.out`) and raw `.bin` with a start address you choose.
 
+**New here? Read the [User Manual](docs/USER_MANUAL.md)** ([PDF](docs/USER_MANUAL.pdf)): every feature, with screenshots and a two-minute tour you can do without hardware.
+
 ## Quick start
 
 ```bash
@@ -22,6 +24,7 @@ npm run dev        # http://localhost:5173 — open in Chrome or Edge
 npm test           # unit + protocol integration tests (no hardware needed)
 npm run build      # static site in dist/ — host on any HTTPS server
 npm run e2e        # after a build: the built site in headless Chrome against the simulators
+npm run manual:shots && npm run manual:pdf   # after a build: refresh the manual's screenshots and PDF
 ```
 
 The site can be installed as an app from Chrome's address bar, and works offline once it has been opened.
