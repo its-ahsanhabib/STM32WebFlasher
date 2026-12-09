@@ -54,6 +54,25 @@ export function formatValue(type: PortType, value: number, size: 1 | 2 | 4): str
   }
 }
 
+/** The number a data write stands for under a port type, for plotting; null for text and hidden ports. */
+export function numericValue(type: PortType, value: number, size: 1 | 2 | 4): number | null {
+  const v = value >>> 0;
+  switch (type) {
+    case 'uint':
+    case 'hex':
+      return v;
+    case 'int':
+      return size === 4 ? v | 0 : size === 2 ? (v << 16) >> 16 : (v << 24) >> 24;
+    case 'float32': {
+      if (size !== 4) return null;
+      f32.setUint32(0, v);
+      return f32.getFloat32(0);
+    }
+    default:
+      return null;
+  }
+}
+
 export interface SwoSessionOptions {
   cpuHz: number;
   /** Type of each port 0..31 (defaults to defaultPortTypes()). */
@@ -68,12 +87,18 @@ export interface SwoStats {
   bytes: number;
   packets: number;
   overflows: number;
+  /** Times the probe's buffer was full, so SWO bytes were dropped before reaching the page. */
+  probeOverruns: number;
   syncLosses: number;
   invalid: number;
   timeSource: 'itm' | 'host';
 }
 
 const MAX_LINE = 4096;
+
+/** Extra lines allowed past the limit before a trim, so trims are rare (exact for small limits). */
+export const trimSlack = (max: number) => (max >= 1000 ? Math.floor(max / 8) : 0);
+
 
 export class SwoSession {
   readonly lines: SwoLine[] = [];
@@ -87,21 +112,37 @@ export class SwoSession {
   private readonly start = performance.now();
   private readonly maxLines: number;
   private overflows = 0;
+  private probeOverruns = 0;
   private wasInSync = true;
   private readonly types: PortType[];
   /** Writes seen per port, hidden ports included. */
   readonly portCounts = new Array<number>(32).fill(0);
+  private listeners = new Set<(l: SwoLine) => void>();
 
   constructor(private readonly opts: SwoSessionOptions) {
     this.maxLines = opts.maxLines ?? 50_000;
     this.types = [...(opts.portTypes ?? defaultPortTypes())];
-    this.decoder = new ItmDecoder((p) => this.onPacket(p));
+    this.decoder = new ItmDecoder((p) => this.onPacket(p), { stimulusPages: false });
     this.tpiu = opts.tpiu ? new TpiuDeformatter() : null;
+  }
+
+  /** Calls `fn` with every finished line until the returned function is called. */
+  onLine(fn: (l: SwoLine) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
   }
 
   feed(chunk: Uint8Array): void {
     const itm = this.tpiu ? this.tpiu.feed(chunk) : chunk;
     if (itm.length) this.decoder.feed(itm);
+    this.version++;
+  }
+
+  /** The probe dropped bytes before the next chunk (its buffer was full): resynchronise and say so. */
+  gap(): void {
+    this.probeOverruns++;
+    this.decoder.markGap();
+    this.push({ port: -1, text: 'Probe buffer full: SWO data was lost (the page was too busy to read it in time)', t: this.seconds(this.decoder.time), kind: 'event' });
     this.version++;
   }
 
@@ -124,6 +165,7 @@ export class SwoSession {
       bytes: s.bytes,
       packets: s.packets,
       overflows: this.overflows,
+      probeOverruns: this.probeOverruns,
       syncLosses: s.syncLosses,
       invalid: s.invalid,
       timeSource: this.decoder.tsSeen ? 'itm' : 'host',
@@ -165,7 +207,10 @@ export class SwoSession {
 
   private push(line: SwoLine): void {
     this.lines.push(line);
-    if (this.lines.length > this.maxLines) {
+    for (const fn of this.listeners) fn(line);
+    // Trim in batches: removing one line from the front of a full 50 000-line array on every write
+    // (thousands per second) stalls the page long enough for the ST-LINK to drop SWO bytes.
+    if (this.lines.length > this.maxLines + trimSlack(this.maxLines)) {
       const n = this.lines.length - this.maxLines;
       this.lines.splice(0, n);
       this.dropped += n;

@@ -6,10 +6,10 @@ They are pure TypeScript with no Node or DOM APIs, so they run unchanged in the 
 
 | File | From DD-SWOV | Local changes |
 |---|---|---|
-| `itmDecoder.ts` | `src/core/itmDecoder.ts` | none |
+| `itmDecoder.ts` | `src/core/itmDecoder.ts` | `stimulusPages` option (off in the flasher: Cortex-M3/M4/M7 have ports 0..31 only, and dropped bytes that look like a page packet invented ports such as 16446); `markGap()` drops a half-read packet after the probe lost bytes. Worth porting back. |
 | `itmEncoder.ts` | `src/core/itmEncoder.ts` | none (used by tests and the simulated stream) |
 | `tpiuDeformatter.ts` | `src/core/tpiuDeformatter.ts` | none |
-| `elfParser.ts` | `src/core/elfParser.ts` | none (not wired into the UI yet) |
+| `elfParser.ts` | `src/core/elfParser.ts` | none (used by the Serial tab's fault decoder) |
 | `exceptions.ts` | `src/core/exceptions.ts` | none |
 | `profiler.ts` | `src/core/profiler.ts` | none (not wired into the UI yet) |
 | `isrMarkers.ts` | `src/core/isrMarkers.ts` | none (not wired into the UI yet) |

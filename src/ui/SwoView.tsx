@@ -1,7 +1,10 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Flasher } from './useFlasher';
 import { download } from './download';
-import { defaultPortTypes, PORT_TYPES, PortType, SwoLine, SwoSession, SwoStats } from '../core/swo/session';
+import { defaultPortTypes, numericValue, PORT_TYPES, PortType, SwoLine, SwoSession, SwoStats } from '../core/swo/session';
+import { SeriesStore } from '../core/plot/series';
+import { extractValues } from '../core/monitor/values';
+import { PlotPanel } from './LivePlot';
 import { SwoSource } from '../core/swo/source';
 import { ClockGuess } from '../core/swo/clock';
 import { stripAnsi } from '../core/swo/ansi';
@@ -9,7 +12,23 @@ import { Colored } from './Ansi';
 import { errorMessage } from '../core/util/errors';
 
 /** Most recent lines rendered; older ones stay in the buffer and in exports. */
-const SHOWN = 2000;
+const SHOWN = 1000;
+/**
+ * Repaint interval while capturing. The ST-LINK/V2-1 holds only ~26 ms of SWO at full rate, so
+ * the page must never block for long: repaint rarely and cheaply (see Row).
+ */
+const REPAINT_MS = 250;
+
+/** One log row. Memoised: rows already on screen are skipped when the list scrolls on. */
+const Row = memo(function Row({ l, text, showTime }: { l: SwoLine; text: string; showTime: boolean }) {
+  return (
+    <div className={'swoline ' + l.kind}>
+      {showTime && <span className="t">{fmtTime(l.t)}</span>}
+      <span className="p" style={{ color: l.port >= 0 ? PORT_COLORS[l.port % PORT_COLORS.length] : undefined }}>{l.port < 0 ? '--' : l.port}</span>
+      <span className="x">{l.kind === 'text' ? <Colored text={text} /> : text}</span>
+    </div>
+  );
+});
 const BAUDS = [2_000_000, 1_000_000, 500_000, 250_000, 115_200];
 const PORT_COLORS = ['#7fd1ff', '#c3a6ff', '#8ee3a8', '#ffcf7a', '#ff9fb2', '#9fe3e3'];
 const TYPE_LABELS: Record<PortType, string> = {
@@ -38,6 +57,8 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
   const [query, setQuery] = useState('');
   const [showTime, setShowTime] = useState(true);
   const [follow, setFollow] = useState(true);
+  const [showPlot, setShowPlot] = useState(false);
+  const plotStore = useRef(new SeriesStore());
   const [, setTick] = useState(0);
   const session = useRef<SwoSession | null>(null);
   const runningSource = useRef<SwoSource | null>(null);
@@ -47,6 +68,7 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
   // Repaint at most every 100 ms while capturing; release packets held for timestamps when idle.
   useEffect(() => {
     let lastVersion = -1;
+    let lastPaint = 0;
     const id = setInterval(() => {
       const s = session.current;
       if (!s) return;
@@ -59,8 +81,9 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
         r.at = now;
         setTick((x) => x + 1);
       }
-      if (active && s.version !== lastVersion) {
+      if (active && s.version !== lastVersion && now - lastPaint >= REPAINT_MS) {
         lastVersion = s.version;
+        lastPaint = now;
         setTick((x) => x + 1);
       }
     }, 100);
@@ -114,6 +137,16 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
     if (!(cpuHz > 0)) return f.logger.error('SWO: enter the CPU clock (HCLK) in MHz');
     const s = new SwoSession({ cpuHz, portTypes });
     session.current = s;
+    // Plot: number ports by port, and key=value pairs printed on text ports. Times restart with the session.
+    const plot = plotStore.current;
+    plot.clear();
+    s.onLine((l) => {
+      const ms = l.t * 1000;
+      if (l.kind === 'data') {
+        const v = numericValue(s.portType(l.port), l.value!, l.size!);
+        if (v !== null) plot.add(`port ${l.port}`, ms, v);
+      } else if (l.kind === 'text') for (const v of extractValues(l.text)) plot.add(v.name, ms, v.value);
+    });
     rate.current = { bytes: 0, at: performance.now(), kbps: 0 };
     try {
       const warnings = await source.start(
@@ -124,6 +157,7 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
           runningSource.current = null;
           setRunning(false);
         },
+        () => s.gap(),
       );
       warnings.forEach((w) => f.logger.warn(`SWO: ${w}`));
       runningSource.current = source;
@@ -151,21 +185,26 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
   const hidden = listed.filter((p) => portTypes[p] === 'hide' && (counts?.[p] ?? 0) > 0);
 
   const shown = useMemo(() => {
-    if (!s) return [] as { l: SwoLine; text: string }[];
-    const all = [...s.lines, ...s.partials()];
+    if (!s) return [] as { l: SwoLine; text: string; key: string }[];
+    const parts = s.partials();
+    const lines = s.lines;
     let q: RegExp | null = null;
     try {
       q = query ? new RegExp(query, 'i') : null;
     } catch {
       q = null;
     }
-    const out: { l: SwoLine; text: string }[] = [];
-    for (let i = all.length - 1; i >= 0 && out.length < SHOWN; i--) {
-      const l = all[i];
+    // Newest first without copying the whole buffer: unfinished lines, then finished ones from the end.
+    // Keys are absolute line numbers, so React keeps rows that are still on screen.
+    const out: { l: SwoLine; text: string; key: string }[] = [];
+    const total = parts.length + lines.length;
+    for (let j = total - 1; j >= 0 && out.length < SHOWN; j--) {
+      const fromParts = j >= lines.length;
+      const l = fromParts ? parts[j - lines.length] : lines[j];
       if (portFilter !== 'all' && l.port !== portFilter && l.port !== -1) continue;
       const text = s.display(l);
       if (q && !q.test(stripAnsi(text))) continue;
-      out.push({ l, text });
+      out.push({ l, text, key: fromParts ? `p${l.port}` : String(s.dropped + j) });
     }
     return out.reverse();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -274,26 +313,33 @@ export function SwoView({ f, active }: { f: Flasher; active: boolean }) {
         <label className="check"><input type="checkbox" checked={showTime} onChange={(e) => setShowTime(e.target.checked)} />Time</label>
         <label className="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />Follow</label>
         <span className="grow" />
+        <button className={'small' + (showPlot ? ' on' : '')} onClick={() => setShowPlot(!showPlot)} title="Plot int/uint/float32 ports and key=value text">
+          📈 Plot{plotStore.current.series.size ? ` (${plotStore.current.series.size})` : ''}
+        </button>
         <button className="small" onClick={() => s?.clear()} disabled={!s}>Clear</button>
         <button className="small" onClick={exportTxt} disabled={!s?.lines.length}>Export .txt</button>
       </div>
 
+      {showPlot && (
+        <PlotPanel
+          store={plotStore.current}
+          active={active}
+          fileName="swo-plot"
+          hint={<>No numbers yet. Ports set to int, uint, hex or float32 are plotted, and <code>key=value</code> in text.</>}
+        />
+      )}
+
       <div className="swobody mono" ref={body}>
         {!s && <div className="muted swohint">Press Start capture. Firmware writes to ITM stimulus ports (printf → ITM_SendChar on port 0) appear here.</div>}
-        {shown.map(({ l, text }, i) => (
-          <div key={i} className={'swoline ' + l.kind}>
-            {showTime && <span className="t">{fmtTime(l.t)}</span>}
-            <span className="p" style={{ color: l.port >= 0 ? PORT_COLORS[l.port % PORT_COLORS.length] : undefined }}>{l.port < 0 ? '--' : l.port}</span>
-            <span className="x">{l.kind === 'text' ? <Colored text={text} /> : text}</span>
-          </div>
-        ))}
+        {shown.map(({ l, text, key }) => <Row key={key} l={l} text={text} showTime={showTime} />)}
       </div>
 
       <div className="swostats muted">
         {stats ? (
           <>
             {running ? '● capturing' : '○ stopped'} · {(stats.bytes / 1024).toFixed(1)} KB · {rate.current.kbps.toFixed(1)} KB/s · {stats.packets.toLocaleString()} packets ·
-            overflows <b className={stats.overflows ? 'bad' : ''}>{stats.overflows}</b> · sync losses <b className={stats.syncLosses ? 'bad' : ''}>{stats.syncLosses}</b> ·
+            overflows <b className={stats.overflows ? 'bad' : ''}>{stats.overflows}</b> ·
+            probe overruns <b className={stats.probeOverruns ? 'bad' : ''} title="The ST-LINK's buffer was full, so SWO bytes were lost before reaching the page">{stats.probeOverruns}</b> · sync losses <b className={stats.syncLosses ? 'bad' : ''}>{stats.syncLosses}</b> ·
             time {stats.timeSource === 'itm' ? 'ITM' : 'host'}
             {hidden.length > 0 && ` · hidden: ${hidden.map((p) => `port ${p} (${counts![p].toLocaleString()})`).join(', ')}`}
             {s && s.dropped > 0 ? ` · ${s.dropped.toLocaleString()} old lines dropped` : ''}

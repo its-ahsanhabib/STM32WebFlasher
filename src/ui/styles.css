@@ -251,3 +251,55 @@ select.timesel { padding: 4px 6px; font-size: 12px; }
 .hrow .dir { font-weight: 700; width: 18px; }
 .hrow.rx .dir { color: #5fd49c; } .hrow.tx .dir, .hrow.tx .hx, .hrow.tx .asc { color: var(--accent); }
 .hrow .asc { color: #b7c0cc; }
+/* Live plot */
+.plotpanel { display: flex; flex-direction: column; gap: 6px; background: #0b0f15; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
+.plotbar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.plotbar select { padding: 3px 6px; font-size: 12px; }
+.plotbar .series { display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+button.serieschip { display: inline-flex; gap: 6px; align-items: center; opacity: .6; font-family: var(--mono, monospace); }
+button.serieschip.on { opacity: 1; }
+button.serieschip i { width: 9px; height: 9px; border-radius: 2px; border: 1px solid; display: inline-block; }
+button.serieschip b { color: var(--muted); font-weight: 500; }
+.plotpanel button.small.on { border-color: var(--accent); color: var(--accent); }
+.liveplot { width: 100%; min-width: 0; }
+.liveplot canvas { display: block; cursor: crosshair; }
+/* Fault decoder */
+button.faultbtn { border-color: #ef6b6b; color: #ff9b9b; }
+.faultpanel { border: 1px solid rgba(239, 107, 107, .55); background: rgba(239, 107, 107, .06); border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; max-height: 45vh; overflow: auto; }
+.faulthead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.faulthead b { color: #ff9b9b; }
+.faulthead .symsrc { font-size: 12px; }
+label.filebtn { position: relative; overflow: hidden; display: inline-flex; align-items: center; cursor: pointer; padding: 3px 9px; border: 1px solid var(--line); border-radius: 6px; font-size: 12px; color: var(--text); flex-direction: row; }
+label.filebtn input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.faultpaste { min-height: 80px; resize: vertical; font-size: 12px; }
+.faultbody { display: grid; grid-template-columns: minmax(280px, 1.4fr) minmax(260px, 1fr); gap: 6px 18px; align-items: start; }
+.faultbody .hints { margin: 0; padding-left: 18px; grid-column: 1; }
+.faultbody .hints li { margin: 2px 0; }
+.faultbody .hints li:first-child { font-weight: 600; }
+.faultbits { grid-column: 1; display: flex; flex-direction: column; gap: 2px; }
+.faultbits code { color: #ff9b9b; margin-right: 6px; }
+.faultbody table.regs { grid-column: 2; grid-row: 1 / span 4; border-collapse: collapse; font-size: 12px; }
+.regs th { text-align: left; color: var(--muted); font-weight: 500; padding: 1px 10px 1px 0; }
+.regs td { padding: 1px 10px 1px 0; }
+.regs td.sym { color: #8ee3a8; }
+.faultaddrs, .faultbody details, .faultbody > .muted { grid-column: 1; }
+.faultbody details pre { margin: 4px 0 0; white-space: pre-wrap; font-size: 11.5px; color: #b7c0cc; }
+.faultpanel, .plotpanel, .rules, .pausebar, .macros { flex: none; }
+.seriespicker { position: relative; }
+.seriesmenu { position: absolute; z-index: 20; top: calc(100% + 4px); left: 0; width: 340px; background: #111821; border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .5); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.seriesmenu-top { display: flex; gap: 6px; }
+.seriesmenu-top input { flex: 1; min-width: 0; padding: 4px 8px; font-size: 12px; }
+.seriesmenu-list { max-height: 320px; overflow: auto; display: flex; flex-direction: column; gap: 6px; }
+.seriesgroup { display: flex; flex-direction: column; }
+.seriesmenu label { display: flex; align-items: center; gap: 7px; flex-direction: row; cursor: pointer; font-size: 12px; color: var(--text); padding: 2px 4px; border-radius: 4px; }
+.seriesmenu label:hover { background: #18222e; }
+.seriesmenu label.grouphead { font-weight: 600; text-transform: none; }
+.seriesmenu label.seriesrow { padding-left: 22px; font-family: var(--mono, monospace); }
+.seriesrow i, .legenditem i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; flex: none; }
+.seriesrow .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seriesrow .v { font-size: 11px; }
+.legend { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-family: var(--mono, monospace); font-size: 12px; }
+.legenditem { display: inline-flex; align-items: center; gap: 5px; }
+.legenditem b { color: var(--muted); font-weight: 500; }
+.legenditem button.x { border: none; background: none; padding: 0 3px; color: var(--muted); cursor: pointer; }
+.legenditem button.x:hover { color: #ff9b9b; }

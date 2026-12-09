@@ -81,6 +81,12 @@ export interface ItmDecoderOptions {
    * never emits periodic sync packets (DWT_CTRL.SYNCTAP = 0).
    */
   strictSync?: boolean;
+  /**
+   * Apply stimulus page extension packets (port = page * 32 + id). Default true. Cortex-M3/M4/M7
+   * have only ports 0..31 and never send page changes, so turning this off stops dropped bytes that
+   * look like a page packet from inventing ports such as 16446. (Local change, see README.md.)
+   */
+  stimulusPages?: boolean;
   /** Stamp packets with the timestamp packet that follows them (default true). */
   deferTimestamps?: boolean;
   /** Maximum packets held while waiting for a timestamp before they are flushed anyway. */
@@ -155,6 +161,7 @@ export class ItmDecoder {
   private page = 0;
   private pending: ItmPacket[] = [];
   private readonly strict: boolean;
+  private readonly pages: boolean;
   private readonly defer: boolean;
   private readonly maxPending: number;
   private readonly ltsBias: number;
@@ -164,6 +171,7 @@ export class ItmDecoder {
     opts: ItmDecoderOptions = {},
   ) {
     this.strict = opts.strictSync ?? false;
+    this.pages = opts.stimulusPages ?? true;
     this.defer = opts.deferTimestamps ?? true;
     this.maxPending = opts.maxPending ?? 8192;
     this.ltsBias = opts.ltsBias ?? 0;
@@ -181,6 +189,22 @@ export class ItmDecoder {
 
   get pendingCount(): number {
     return this.pending.length;
+  }
+
+  /**
+   * Bytes are known to be missing before the next `feed` (e.g. the probe's buffer overflowed): drop
+   * any half-read packet and treat the stream as out of sync until it parses cleanly again.
+   * (Local change, see README.md.)
+   */
+  markGap(): void {
+    this.st = ST_HEADER;
+    this.zeros = 0;
+    this.page = 0;
+    if (!this.lost) {
+      this.lost = true;
+      this.stats.syncLosses++;
+    }
+    this.goodRun = 0;
   }
 
   /** Reset parser state (keeps stats unless `clearStats`). */
@@ -387,7 +411,7 @@ export class ItmDecoder {
     // SH = 0: stimulus port page register. Ignored while sync is lost: a corrupted byte that happens
     // to look like an extension packet would otherwise misroute every later packet to port page*32+n
     // (seen on real ST-LINK captures with dropped bytes; Cortex-M3/M4/M7 never emit page changes).
-    if (sh === 0 && !this.lost) this.page = page;
+    if (sh === 0 && !this.lost && this.pages) this.page = page;
     this.st = ST_HEADER;
     this.ok();
     this.emit({ type: 'ext', page, sh, o: this.start, n });

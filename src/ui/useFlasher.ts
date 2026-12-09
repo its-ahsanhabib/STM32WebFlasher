@@ -4,6 +4,13 @@ import { Progress } from '../core/util/progress';
 import { CancelledError, errorMessage } from '../core/util/errors';
 import { Programmer, TargetInfo } from '../core/flasher/types';
 import { Ctx } from '../core/flasher/operations';
+import { isArmElf, parseElf, ParsedElf } from '../core/swo/elfParser';
+
+/** Firmware symbols for turning addresses into function names (fault decoder). */
+export interface LoadedElf {
+  name: string;
+  elf: ParsedElf;
+}
 
 const MAX_LOG = 2000;
 
@@ -16,6 +23,7 @@ export function useFlasher() {
   const [progress, setProgress] = useState<Progress | null>(null);
   const programmer = useRef<Programmer | null>(null);
   const abort = useRef<AbortController | null>(null);
+  const [elf, setElf] = useState<LoadedElf | null>(null);
 
   useEffect(
     () =>
@@ -102,7 +110,25 @@ export function useFlasher() {
   const cancel = useCallback(() => abort.current?.abort(), []);
   const clearLog = useCallback(() => setLogs([]), []);
 
-  return { logger, logs, target, busy, progress, connect, disconnect, run, cancel, clearLog, programmer };
+  /** Reads symbols from an ELF file; returns false (and logs why) when it has none. */
+  const loadElf = useCallback(
+    (name: string, bytes: Uint8Array): boolean => {
+      try {
+        const parsed = parseElf(bytes);
+        if (!isArmElf(parsed)) throw new Error('not an ARM ELF file');
+        if (!parsed.symbols.size) throw new Error('it has no symbol table (was it stripped?)');
+        setElf({ name, elf: parsed });
+        logger.info(`Symbols loaded from ${name}: ${parsed.symbols.functions.length.toLocaleString()} functions`);
+        return true;
+      } catch (e) {
+        logger.warn(`No symbols from ${name}: ${errorMessage(e)}`);
+        return false;
+      }
+    },
+    [logger],
+  );
+
+  return { logger, logs, target, busy, progress, connect, disconnect, run, cancel, clearLog, programmer, elf, loadElf };
 }
 
 export type Flasher = ReturnType<typeof useFlasher>;

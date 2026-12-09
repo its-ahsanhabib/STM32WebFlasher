@@ -10,7 +10,14 @@ import { StLink, supportsTrace, traceMaxHz } from './stlink';
 /** TPI_CSPSR: current parallel port size; 1 = one pin (SWO). Not in DD-SWOV's register list. */
 const TPI_CSPSR = 0xe0040004;
 /** Poll interval while the probe buffer is empty. */
-const IDLE_MS = 10;
+const IDLE_MS = 5;
+/**
+ * Bytes the probe holds before it drops new SWO data. Measured on an ST-LINK/V2-1 (V2J48): the
+ * count never goes past 2048 and throughput falls once polls are more than ~25 ms apart at 77 KB/s.
+ * V3 is assumed to keep the 4096 bytes asked for in START_TRACE_RX (not measured).
+ */
+const PROBE_FULL_V2 = 2048;
+const PROBE_FULL_V3 = 4096;
 
 /** The register accesses SWO setup needs (StLink implements it; tests fake it). */
 export type SwoDebugAccess = Pick<
@@ -56,7 +63,7 @@ export class StlinkSwo implements SwoSource {
   }
 
   /** Returns warnings to show (baud error, family notes). */
-  async start(o: SwoStartOptions, onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void): Promise<string[]> {
+  async start(o: SwoStartOptions, onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void, onGap?: () => void): Promise<string[]> {
     if (this.unavailable) throw new FlasherError(this.unavailable);
     if (this.running) throw new FlasherError('SWO capture is already running');
     if (o.baud > this.maxBaud) throw new FlasherError(`This probe captures SWO up to ${this.maxBaud / 1e6} MHz`);
@@ -95,17 +102,20 @@ export class StlinkSwo implements SwoSource {
     this.running = true;
     if (o.resetTarget) await this.st.resetRun();
     else await this.st.run();
-    this.loop = this.poll(onData, onError);
+    this.loop = this.poll(onData, onError, onGap);
     return warnings;
   }
 
-  private async poll(onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void): Promise<void> {
+  private async poll(onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void, onGap?: () => void): Promise<void> {
+    const full = this.maxBaud > 2_000_000 ? PROBE_FULL_V3 : PROBE_FULL_V2;
     try {
       while (this.running) {
         const n = await this.st.traceAvailable();
         if (!this.running) break;
-        if (n > 0) onData(await this.st.readTrace(n));
-        else await sleep(IDLE_MS);
+        if (n > 0) {
+          onData(await this.st.readTrace(n));
+          if (n >= full) onGap?.(); // the probe was full: whatever came next was dropped
+        } else await sleep(IDLE_MS);
       }
     } catch (e) {
       if (this.running) {

@@ -11,6 +11,11 @@ import { findPort, parsePortId, pause, PortId, portId, portLabel, waitForPort } 
 import { asciiOf, hexOf, hexRows } from '../core/monitor/hexrows';
 import { cleanRules, compilePattern, compileRules, HIGHLIGHT_COLORS, HighlightColor, HighlightRule } from '../core/monitor/highlight';
 import { clockTime, deltaTime, formatLogLine, LineRecorder } from '../core/monitor/recorder';
+import { extractValues } from '../core/monitor/values';
+import { FaultCollector } from '../core/monitor/fault';
+import { SeriesStore } from '../core/plot/series';
+import { PlotPanel } from './LivePlot';
+import { CapturedFault, FaultPanel } from './FaultPanel';
 import { isWebSerialSupported, requestSerialPort } from '../core/transport/serial';
 import { stripAnsi } from '../core/swo/ansi';
 import { errorMessage } from '../core/util/errors';
@@ -79,7 +84,22 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
   const [recording, setRecording] = useState<{ name: string; rec: LineRecorder } | null>(null);
   const [signals, setSignals] = useState<{ dtr: boolean | null; rts: boolean | null }>({ dtr: null, rts: null });
   const [input, setInput] = useState('');
+  const [showPlot, setShowPlot] = useState(false);
+  const [showFault, setShowFault] = useState(false);
+  const [fault, setFault] = useState<CapturedFault | null>(null);
+  const [faultCount, setFaultCount] = useState(0);
   const [, setTick] = useState(0);
+  const plotStore = useRef(new SeriesStore());
+  const faults = useRef(
+    new FaultCollector((lines, at) => {
+      setFault({ lines, at });
+      if (lines.length === 1) {
+        setFaultCount((n) => n + 1);
+        setShowFault(true);
+        f.logger.error(`Serial monitor: fault reported by the target at ${clockTime(at)}. See the fault decoder.`);
+      }
+    }),
+  );
   const session = useRef(new MonitorSession());
   const body = useRef<HTMLDivElement>(null);
   const linkRef = useRef<MonitorLink | null>(null);
@@ -102,10 +122,14 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     return () => clearInterval(id);
   }, [active]);
 
-  // Pause on the first error line, so it does not scroll away.
+  // Every received line: numbers for the plot, fault dumps for the decoder, and pause on the first error.
   useEffect(
     () =>
       session.current.onLine((l) => {
+        if (l.kind === 'rx') {
+          for (const v of extractValues(l.text, l.tag)) plotStore.current.add(v.name, l.at, v.value);
+          faults.current.line(l.text, l.at);
+        }
         const { pauseOnError: on, paused: p } = live.current;
         if (on && !p && l.kind === 'rx' && l.level === 'E' && l.seq) {
           const next: Pause = { seq: l.seq, at: l.at, why: 'error' };
@@ -509,6 +533,16 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
           </>
         )}
         <span className="grow" />
+        <button className={'small' + (showPlot ? ' on' : '')} onClick={() => setShowPlot(!showPlot)} title="Plot numbers from the log: key=value pairs, or lines of bare numbers">
+          📈 Plot{plotStore.current.series.size ? ` (${plotStore.current.series.size})` : ''}
+        </button>
+        <button
+          className={'small' + (showFault ? ' on' : '') + (faultCount ? ' faultbtn' : '')}
+          onClick={() => setShowFault(!showFault)}
+          title="Decode a Cortex-M fault dump (HardFault, BusFault …) with your ELF's symbols"
+        >
+          ⚠ Fault{faultCount ? ` (${faultCount})` : ''}
+        </button>
         {!hex && (
           <button className={'small' + (showRules ? ' on' : '')} onClick={() => setShowRules(!showRules)} title="Colour lines that match your own patterns">
             Highlight{rules.length ? ` (${rules.length})` : ''}
@@ -561,6 +595,17 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
           ⏸ {paused.why === 'error' ? 'Paused at an error line' : 'Paused'} ({clockTime(paused.at)}) · {newSincePause.toLocaleString()} new lines since
           <button className="small" onClick={() => setPaused(null)}>▶ Resume</button>
         </div>
+      )}
+
+      {showFault && <FaultPanel f={f} fault={fault} onClose={() => setShowFault(false)} />}
+
+      {showPlot && (
+        <PlotPanel
+          store={plotStore.current}
+          active={active}
+          fileName="serial-plot"
+          hint={<>No numbers yet. Lines like <code>temp=23.5</code>, <code>I (5) adc: ch0=2197</code> or <code>12, 4.5, -3</code> are plotted.</>}
+        />
       )}
 
       <div className={'swobody mono' + (plain && !hex ? ' plain' : '') + (hex ? ' hex' : '')} ref={body}>

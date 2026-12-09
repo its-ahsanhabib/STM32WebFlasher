@@ -1,4 +1,5 @@
 import { LogLevel, parseLogLine } from './logline';
+import { trimSlack } from '../swo/session';
 
 export interface MonitorLine {
   /** Host time (ms since epoch) when the line started arriving. */
@@ -127,7 +128,9 @@ export class MonitorSession {
     l.seq = ++this.seq;
     this.lines.push(l);
     for (const fn of this.listeners) fn(l);
-    if (this.lines.length > this.maxLines) {
+    // Trim in batches: removing one line from the front of a full 50 000-line array on every write
+    // (thousands per second) stalls the page long enough for the ST-LINK to drop SWO bytes.
+    if (this.lines.length > this.maxLines + trimSlack(this.maxLines)) {
       const n = this.lines.length - this.maxLines;
       this.lines.splice(0, n);
       this.dropped += n;

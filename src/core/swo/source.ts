@@ -28,7 +28,8 @@ export interface SwoSource {
   readonly unavailable: string | null;
   /** Reads the target's clock tree; null when it cannot be worked out for this family. */
   detectClock?(): Promise<ClockGuess | null>;
-  start(opts: SwoStartOptions, onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void): Promise<string[]>;
+  /** `onGap` is called after a chunk when the probe dropped bytes that followed it (its buffer was full). */
+  start(opts: SwoStartOptions, onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void, onGap?: () => void): Promise<string[]>;
   stop(): Promise<void>;
 }
 

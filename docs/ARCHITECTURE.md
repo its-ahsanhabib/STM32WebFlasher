@@ -185,7 +185,9 @@ SwoView ─ start ─► StlinkSwo (protocols/stlink/swo.ts)
   baud within 3%, otherwise start is refused.
 * The Simulator offers a simulated ITM stream so the tab works without hardware.
 
-Not yet ported from DD-SWOV: plotter, DWT profiler (exception trace, PC sampling), ELF
+Number ports (int/uint/hex/float32) and `key=value` text are plotted with the shared live plot (see 5d).
+
+Not yet ported from DD-SWOV: DWT profiler (exception trace, PC sampling), ELF
 symbols, ISR markers, recording/replay.
 
 ## 5d. Serial monitor
@@ -223,6 +225,16 @@ UART bootloader connection, so it works with any firmware that prints to a UART.
   are batched and appended every 500 ms. Same format as Export .txt.
 * **DTR/RTS** buttons call `SerialPort.setSignals`; the state starts unknown on each connection, since
   the browser does not report it.
+* **Plot** (`monitor/values.ts`, `plot/series.ts`, `ui/LivePlot.tsx`): numbers are taken from every
+  received line: `key=value` / `key: value` pairs (named `tag.key` on ESP-IDF lines) or a line of bare
+  numbers (Arduino plotter style, `col1…`). Each series is a ring buffer that grows up to 300 000 points (5 min at 1 kHz); the canvas
+  draws min/max per pixel column when points are denser than pixels. The SWO tab uses the same panel.
+* **Fault decoder** (`monitor/fault.ts`, `ui/FaultPanel.tsx`): a line with HardFault/BusFault/
+  UsageFault/MemManage/CFSR starts a dump; following lines join it until two lines in a row have no
+  hex number. Registers are read in common print styles, CFSR/HFSR bits are explained, and hints
+  point at likely causes (NULL pointer, stack overflow, FPU off …). Addresses get names from the ELF
+  symbol table (`swo/elfParser.ts`); the ELF is shared app-wide (`useFlasher().elf`), so one opened
+  in the Program tab is used automatically. Symbols only: no source lines (that needs DWARF).
 
 ## 6. Windows vs Linux setup
 
@@ -269,6 +281,6 @@ The app detects missing APIs and shows these instructions in-page.
 | 4a | Option-byte editor: F0/F1/F3 (ST-LINK + UART), F2/F4/F7, G0/G4/L4 (ST-LINK) | done (needs hardware validation) |
 | 4 | L0/L1/L5/U5 drivers, more option bytes (WRP on G/L, DFU), SWD speed setting, PWA/offline | planned |
 | 4b | SWO console over ST-LINK (DD-SWOV decoders) | done (needs hardware validation) |
-| 4c | SWO plotter, DWT profiler, ELF symbols (port from DD-SWOV) | planned |
+| 4c | SWO DWT profiler, ELF symbols in the SWO tab (port from DD-SWOV); SWO plotter done | planned |
 | 4d | Serial monitor with ESP-IDF-style log levels and a plain-text mode | done |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |

@@ -27,6 +27,7 @@ export function ProgramView({ f }: { f: Flasher }) {
       const { kind, image } = parseFirmware(fl.name, bytes, parseNumber(base));
       setFile({ name: fl.name, bytes, kind, image });
       f.logger.info(`Loaded ${fl.name}: ${kind.toUpperCase()}, ${formatSize(image.byteCount)}, ${image.segments.length} segment(s)`);
+      if (kind === 'elf') f.loadElf(fl.name, bytes); // symbols for the Serial tab's fault decoder
     } catch (e) {
       f.logger.error(`Cannot load ${fl.name}: ${(e as Error).message}`);
     }

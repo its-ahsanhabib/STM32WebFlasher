@@ -3,7 +3,7 @@ import { localTs, stim, sync } from './itmEncoder';
 
 /**
  * A pretend target streaming ITM over SWO, for trying the SWO tab without hardware:
- * printf text on port 0, a log line on port 1, and a sine-like counter on port 2.
+ * printf text on port 0, a heartbeat counter on port 1, and a sine-like int16 on port 2.
  */
 export class SimSwoSource implements SwoSource {
   readonly maxBaud = 2_000_000;
@@ -35,7 +35,7 @@ export class SimSwoSource implements SwoSource {
       const b: number[] = [];
       const ts = () => (o.timestamps ? localTs(cyclesPerTick) : []);
       if (o.portMask & 1) b.push(...text(0, `tick ${tick}: adc=${(2048 + Math.round(900 * Math.sin(tick / 8)))}\r\n`), ...ts());
-      if (o.portMask & 2 && tick % 10 === 0) b.push(...text(1, `[info] heartbeat ${tick / 10}\n`), ...ts());
+      if (o.portMask & 2 && tick % 10 === 0) b.push(...stim(1, 4, tick / 10), ...ts()); // heartbeat counter (uint32)
       if (o.portMask & 4) b.push(...stim(2, 2, Math.round(1000 * Math.sin(tick / 5)) & 0xffff), ...ts());
       if (tick % 40 === 0) b.push(...sync());
       onData(Uint8Array.from(b));

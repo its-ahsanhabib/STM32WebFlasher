@@ -98,6 +98,17 @@ export function openSimulatedMonitor(onData: (chunk: Uint8Array) => void, onClos
     const color = C[lvl];
     onData(enc.encode(`${color}${lvl} (${ms}) ${tag}: ${msg}${color ? C.reset : ''}\r\n`));
   };
+  // A HardFault dump like a typical fault handler prints: a precise bus error at a NULL+4 read.
+  const fault = () => {
+    log('E', 'fault', 'HardFault!');
+    for (const l of [
+      '  R0 = 0x00000000  R1 = 0x20000148  R2 = 0x00000004  R3 = 0x00000000',
+      '  R12 = 0x00000000  LR = 0x0800064b  PC = 0x08000d3c  PSR = 0x21000000',
+      '  CFSR = 0x00008200  HFSR = 0x40000000  BFAR = 0x00000004  MMFAR = 0x00000004',
+      '  Stack: 0x0800035b 0x20000ff0 0x08000f11',
+    ])
+      onData(enc.encode(l + '\r\n'));
+  };
   const boot = (cause: string) => {
     t0 = Date.now();
     n = 0;
@@ -108,7 +119,7 @@ export function openSimulatedMonitor(onData: (chunk: Uint8Array) => void, onClos
   boot('POR');
   const timer = setInterval(() => {
     n++;
-    log('I', 'adc', `ch0=${2048 + Math.round(900 * Math.sin(n / 6))} mV`);
+    log('I', 'adc', `ch0=${2048 + Math.round(900 * Math.sin(n / 6))} mV ch1=${1500 + Math.round(400 * Math.cos(n / 9))} mV`);
     if (n % 3 === 0) log('D', 'i2c', `read 0x48 reg 0x00 -> 0x${(n * 37 & 0xff).toString(16).padStart(2, '0')}`);
     if (n % 5 === 0) log('V', 'sched', `tick ${n}, idle 87%`);
     if (n % 7 === 0) log('W', 'net', `retry ${n / 7}: link down`);
@@ -120,6 +131,7 @@ export function openSimulatedMonitor(onData: (chunk: Uint8Array) => void, onClos
     async write(data) {
       const s = new TextDecoder().decode(data).trim();
       if (s) setTimeout(() => log('I', 'console', `received "${s}"`), 30);
+      if (s === 'fault') setTimeout(fault, 60);
     },
     async resetTarget() {
       boot('SYSRESETREQ');

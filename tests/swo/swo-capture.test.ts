@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { defaultPortTypes, formatValue, PortType, SwoSession } from '../../src/core/swo/session';
 import { parseAnsi, stripAnsi } from '../../src/core/swo/ansi';
 import { detectHclk } from '../../src/core/swo/clock';
-import { localTs, overflow, stim, sync } from '../../src/core/swo/itmEncoder';
+import { localTs, overflow, stim, stimPage, sync } from '../../src/core/swo/itmEncoder';
 import { StlinkSwo, SwoDebugAccess } from '../../src/core/protocols/stlink/swo';
 import { swoFamilyId, SwoStartOptions } from '../../src/core/swo/source';
 import { StLink } from '../../src/core/protocols/stlink/stlink';
@@ -84,6 +84,19 @@ describe('SWO session (console model)', () => {
     s.flush();
     expect(s.stats.timeSource).toBe('itm');
     expect(s.lines.map((l) => l.t)).toEqual([0.5, 1]);
+  });
+
+  it('trims a big line buffer in batches, never past limit + 1/8', () => {
+    const s = new SwoSession({ cpuHz: 1e6, portTypes: textOn(), maxLines: 8000 });
+    let most = 0;
+    for (let i = 0; i < 20_000; i++) {
+      s.feed(bytes(stim(5, 1, i & 0xff)));
+      most = Math.max(most, s.lines.length);
+    }
+    s.flush();
+    expect(most).toBeLessThanOrEqual(9000);
+    expect(s.lines.length + s.dropped).toBe(20_000);
+    expect(s.lines.length).toBeGreaterThanOrEqual(8000);
   });
 
   it('caps the line buffer', () => {
@@ -264,5 +277,36 @@ describe('ST-LINK command lock', () => {
     const st = new StLink(device);
     await Promise.all([st.traceAvailable(), st.readReg32(0xe000edf0), st.traceAvailable()]);
     expect(log).toEqual(['out 42', 'in', 'out 36', 'in', 'out 42', 'in']);
+  });
+});
+
+describe('lost SWO bytes', () => {
+  it('never invents ports above 31 from page packets (dropped bytes can look like one)', () => {
+    const s = new SwoSession({ cpuHz: 16e6, portTypes: textOn() });
+    s.feed(bytes(sync(), stimPage(3), stim(2, 2, 7)));
+    const data = s.lines.filter((l) => l.kind === 'data');
+    expect(data.map((l) => l.port)).toEqual([2]);
+  });
+
+  it('counts probe overruns, notes them and resynchronises', () => {
+    const s = new SwoSession({ cpuHz: 16e6, portTypes: textOn() });
+    s.feed(bytes(sync(), stim(1, 4, 1)).subarray(0, 8)); // cut inside the stimulus packet
+    s.gap();
+    s.feed(bytes(stim(1, 2, 5)));
+    expect(s.stats.probeOverruns).toBe(1);
+    expect(s.lines.some((l) => l.kind === 'event' && /Probe buffer full/.test(l.text))).toBe(true);
+    // The half packet before the gap is dropped instead of swallowing the next header.
+    expect(s.lines.filter((l) => l.kind === 'data').map((l) => l.value)).toEqual([5]);
+  });
+
+  it('reports a gap when the ST-LINK buffer comes back full', async () => {
+    const fake = new FakeProbe();
+    const swo = new StlinkSwo(fake, 'f4', undefined, probe, new Logger());
+    const events: string[] = [];
+    fake.queue.push(new Uint8Array(100), new Uint8Array(2048), new Uint8Array(10));
+    await swo.start({ ...OPTS, configureTarget: false }, (c) => events.push(`data ${c.length}`), (e) => { throw e; }, () => events.push('gap'));
+    await new Promise((r) => setTimeout(r, 50));
+    await swo.stop();
+    expect(events).toEqual(['data 100', 'data 2048', 'gap', 'data 10']);
   });
 });
