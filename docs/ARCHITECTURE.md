@@ -213,6 +213,16 @@ UART bootloader connection, so it works with any firmware that prints to a UART.
   cannot be told apart.
 * Send box: ↑/↓ history (`monitor/history.ts`) and one-click saved commands. Baud, format, line
   ending, last port, history and saved commands are kept in localStorage (`ui/persist.ts`).
+* **Hex view**: the session keeps the last ~1 MiB of raw bytes in both directions; `monitor/hexrows.ts`
+  lays them out as 16-byte rows, starting a new row when the direction changes.
+* **Highlight rules** (`monitor/highlight.ts`): regex → colour, first match wins, ANSI ignored.
+* **Pause**: every finished line has a sequence number; pausing (by hand, or on the first `E` line
+  with "Pause on error") shows lines up to that number while new data keeps arriving.
+* **Time column**: clock time or the time since the previous shown line.
+* **Record to file** (`monitor/recorder.ts`): File System Access API (Chrome/Edge desktop); lines
+  are batched and appended every 500 ms. Same format as Export .txt.
+* **DTR/RTS** buttons call `SerialPort.setSignals`; the state starts unknown on each connection, since
+  the browser does not report it.
 
 ## 6. Windows vs Linux setup
 

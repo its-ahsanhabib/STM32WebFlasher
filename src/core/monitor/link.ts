@@ -124,6 +124,12 @@ export function openSimulatedMonitor(onData: (chunk: Uint8Array) => void, onClos
     async resetTarget() {
       boot('SYSRESETREQ');
     },
+    async setSignals(sig) {
+      const parts: string[] = [];
+      if (sig.dataTerminalReady !== undefined) parts.push(`DTR=${sig.dataTerminalReady ? 1 : 0}`);
+      if (sig.requestToSend !== undefined) parts.push(`RTS=${sig.requestToSend ? 1 : 0}`);
+      setTimeout(() => log('I', 'console', `modem lines: ${parts.join(' ')}`), 20);
+    },
     async close() {
       clearInterval(timer);
       onClose();

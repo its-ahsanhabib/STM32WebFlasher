@@ -9,7 +9,20 @@ export interface MonitorLine {
   kind: 'rx' | 'tx' | 'event';
   level: LogLevel | null;
   tag?: string;
+  /** Increasing number per finished line (the pending line has none). */
+  seq?: number;
 }
+
+/** Bytes as they crossed the wire, for the hex view. */
+export interface RawChunk {
+  at: number;
+  dir: 'rx' | 'tx';
+  /** Offset of the first byte in this direction's stream. */
+  offset: number;
+  bytes: Uint8Array;
+}
+
+const RAW_LIMIT = 1 << 20;
 
 /**
  * Serial monitor model: bytes → UTF-8 text → lines, each tagged with a log level.
@@ -22,6 +35,12 @@ export class MonitorSession {
   bytes = 0;
   dropped = 0;
   version = 0;
+  /** Recent raw bytes in both directions (about the last 1 MiB). */
+  readonly raw: RawChunk[] = [];
+  private rawBytes = 0;
+  private txBytes = 0;
+  private seq = 0;
+  private listeners = new Set<(l: MonitorLine) => void>();
   private decoder = new TextDecoder('utf-8');
   private partial = '';
   private partialAt = 0;
@@ -29,7 +48,14 @@ export class MonitorSession {
 
   constructor(private readonly maxLines = 100_000) {}
 
+  /** Calls `fn` with every finished line (received, sent or note) until the returned function is called. */
+  onLine(fn: (l: MonitorLine) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
   feed(chunk: Uint8Array, now = Date.now()): void {
+    this.addRaw('rx', chunk, now, this.bytes);
     this.bytes += chunk.length;
     const text = this.decoder.decode(chunk, { stream: true });
     for (const ch of text) {
@@ -57,6 +83,13 @@ export class MonitorSession {
     return { at: this.partialAt, text: this.partial, kind: 'rx', ...parseLogLine(this.partial) };
   }
 
+  /** Records bytes the user sent (shown in the hex view; the text goes through `note(..., 'tx')`). */
+  sent(bytes: Uint8Array, now = Date.now()): void {
+    this.addRaw('tx', bytes, now, this.txBytes);
+    this.txBytes += bytes.length;
+    this.version++;
+  }
+
   /** A line from the monitor itself ("connected at 115200 baud") or text the user sent. */
   note(text: string, kind: 'tx' | 'event' = 'event', now = Date.now()): void {
     this.push({ at: now, text, kind, level: null });
@@ -65,6 +98,8 @@ export class MonitorSession {
 
   clear(): void {
     this.lines.length = 0;
+    this.raw.length = 0;
+    this.rawBytes = 0;
     this.dropped = 0;
     this.tags.clear();
     for (const k of Object.keys(this.levelCounts) as LogLevel[]) this.levelCounts[k] = 0;
@@ -81,8 +116,17 @@ export class MonitorSession {
     this.push({ at: this.partialAt || Date.now(), text, kind: 'rx', level: p.level, tag: p.tag });
   }
 
+  private addRaw(dir: 'rx' | 'tx', chunk: Uint8Array, at: number, offset: number): void {
+    if (!chunk.length) return;
+    this.raw.push({ at, dir, offset, bytes: chunk.slice() });
+    this.rawBytes += chunk.length;
+    while (this.rawBytes > RAW_LIMIT && this.raw.length > 1) this.rawBytes -= this.raw.shift()!.bytes.length;
+  }
+
   private push(l: MonitorLine): void {
+    l.seq = ++this.seq;
     this.lines.push(l);
+    for (const fn of this.listeners) fn(l);
     if (this.lines.length > this.maxLines) {
       const n = this.lines.length - this.maxLines;
       this.lines.splice(0, n);

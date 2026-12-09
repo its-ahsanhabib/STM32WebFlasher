@@ -227,3 +227,27 @@ button.lvl-V.on { border-color: #7d8796; color: #b7c0cc; }
 .macro button.x { border-left: none; border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 3px 7px; color: var(--muted); }
 .macro button.x:hover { color: #ff9b9b; }
 .view.serial input.swofilter { width: auto; flex: 1 1 140px; min-width: 110px; max-width: 220px; }
+.signals { display: inline-flex; gap: 4px; }
+button.sig { font-family: var(--mono, monospace); opacity: .7; }
+button.sig.on { opacity: 1; border-color: var(--accent); color: var(--accent); }
+button.sig.off { opacity: 1; }
+.swobar button.small.on { border-color: var(--accent); color: var(--accent); }
+button.rec.on { border-color: #ef6b6b; color: #ff9b9b; }
+select.timesel { padding: 4px 6px; font-size: 12px; }
+.rules { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.rules input { width: 260px; }
+.rules input[aria-invalid='true'] { border-color: #ef6b6b; }
+.rule { display: inline-flex; align-items: center; gap: 4px; padding: 1px 2px 1px 8px; border-radius: 6px; border-left: 3px solid; }
+.rule button.x { padding: 1px 6px; border: none; background: none; color: var(--muted); }
+.pausebar { display: flex; gap: 10px; align-items: center; padding: 5px 10px; border-radius: 6px; background: rgba(229, 180, 80, .12); color: #f3cd7c; font-size: 12.5px; }
+.mline.hl { box-shadow: inset 3px 0 0 var(--hl); background: color-mix(in srgb, var(--hl) 14%, transparent); }
+.hl-red { --hl: #ef6b6b; border-color: #ef6b6b; } .hl-orange { --hl: #f08a3c; border-color: #f08a3c; }
+.hl-yellow { --hl: #e5c450; border-color: #e5c450; } .hl-green { --hl: #4cc38a; border-color: #4cc38a; }
+.hl-blue { --hl: #4fa3d1; border-color: #4fa3d1; } .hl-purple { --hl: #a77ee0; border-color: #a77ee0; }
+.rule.hl-red, .rule.hl-orange, .rule.hl-yellow, .rule.hl-green, .rule.hl-blue, .rule.hl-purple { background: color-mix(in srgb, var(--hl) 14%, transparent); }
+.hrow { display: flex; gap: 12px; padding: 0 10px; white-space: pre; }
+.hrow:hover { background: #121a24; }
+.hrow .t, .hrow .off { color: var(--muted); }
+.hrow .dir { font-weight: 700; width: 18px; }
+.hrow.rx .dir { color: #5fd49c; } .hrow.tx .dir, .hrow.tx .hx, .hrow.tx .asc { color: var(--accent); }
+.hrow .asc { color: #b7c0cc; }

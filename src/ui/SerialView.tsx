@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Flasher } from './useFlasher';
 import { download } from './download';
 import { Colored } from './Ansi';
@@ -8,11 +8,15 @@ import { LEVEL_NAMES, LOG_LEVELS, LogLevel } from '../core/monitor/logline';
 import { MonitorLink, openSerialMonitor, openSimulatedMonitor, SerialFormat } from '../core/monitor/link';
 import { CommandHistory, cleanSavedCommands, SavedCommand } from '../core/monitor/history';
 import { findPort, parsePortId, pause, PortId, portId, portLabel, waitForPort } from '../core/monitor/reconnect';
+import { asciiOf, hexOf, hexRows } from '../core/monitor/hexrows';
+import { cleanRules, compilePattern, compileRules, HIGHLIGHT_COLORS, HighlightColor, HighlightRule } from '../core/monitor/highlight';
+import { clockTime, deltaTime, formatLogLine, LineRecorder } from '../core/monitor/recorder';
 import { isWebSerialSupported, requestSerialPort } from '../core/transport/serial';
 import { stripAnsi } from '../core/swo/ansi';
 import { errorMessage } from '../core/util/errors';
 
 const SHOWN = 3000;
+const HEX_ROWS = 2000;
 const BAUDS = [9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600, 1_000_000, 1_500_000, 2_000_000];
 const FORMATS: Record<string, Omit<SerialFormat, 'baudRate'>> = {
   '8N1': { dataBits: 8, parity: 'none', stopBits: 1 },
@@ -22,21 +26,31 @@ const FORMATS: Record<string, Omit<SerialFormat, 'baudRate'>> = {
   '7E1': { dataBits: 7, parity: 'even', stopBits: 1 },
 };
 const EOL: Record<string, string> = { LF: '\n', CRLF: '\r\n', CR: '\r', None: '' };
+const TIME_MODES = { clock: 'Clock', delta: 'Δ since previous', off: 'Off' } as const;
+type TimeMode = keyof typeof TIME_MODES;
 
 const num = (ok: (n: number) => boolean) => (x: unknown) => (typeof x === 'number' && ok(x) ? x : null);
-const oneOf = (keys: string[]) => (x: unknown) => (typeof x === 'string' && keys.includes(x) ? x : null);
+const oneOf = <T extends string>(keys: readonly T[]) => (x: unknown) => (typeof x === 'string' && (keys as readonly string[]).includes(x) ? (x as T) : null);
 const bool = (x: unknown) => (typeof x === 'boolean' ? x : null);
 const strings = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : null);
 
-const fmtClock = (ms: number) => {
-  const d = new Date(ms);
-  return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
-};
+/** File System Access API (Chrome / Edge); not in TypeScript's DOM types yet. */
+type SavePicker = (o: { suggestedName: string; types: { description: string; accept: Record<string, string[]> }[] }) => Promise<{
+  name: string;
+  createWritable(): Promise<{ write(d: string): Promise<void>; close(): Promise<void> }>;
+}>;
+const savePicker = (): SavePicker | undefined => (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+
+interface Pause {
+  seq: number;
+  at: number;
+  why: 'error' | 'manual';
+}
 
 /**
  * Serial monitor in the style of `idf.py monitor`: the target's UART log with error / warning /
- * info / debug / verbose levels, filters, and a plain-text mode. Owns its own serial port, so it
- * can run next to an ST-LINK connection. Stays mounted while hidden, like the SWO tab.
+ * info / debug / verbose levels, filters, and plain-text and hex modes. Owns its own serial port, so
+ * it can run next to an ST-LINK connection. Stays mounted while hidden, like the SWO tab.
  */
 export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
   const [useSim, setUseSim] = useState(!isWebSerialSupported());
@@ -47,15 +61,23 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
   const [lastPort, setLastPort] = usePersistent<PortId | null>('serial.lastPort', null, parsePortId);
   const [saved, setSaved] = usePersistent<SavedCommand[]>('serial.saved', [], cleanSavedCommands);
   const [historyList, setHistoryList] = usePersistent<string[]>('serial.history', [], strings);
+  const [timeMode, setTimeMode] = usePersistent<TimeMode>('serial.time', 'clock', oneOf(Object.keys(TIME_MODES) as TimeMode[]));
+  const [rules, setRules] = usePersistent<HighlightRule[]>('serial.highlights', [], cleanRules);
+  const [pauseOnError, setPauseOnError] = usePersistent('serial.pauseOnError', false, bool);
   const [link, setLink] = useState<MonitorLink | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [plain, setPlain] = useState(false);
+  const [hex, setHex] = useState(false);
   const [levels, setLevels] = useState<Record<LogLevel, boolean>>({ E: true, W: true, I: true, D: true, V: true });
   const [showUnleveled, setShowUnleveled] = useState(true);
   const [tag, setTag] = useState('');
   const [query, setQuery] = useState('');
-  const [showTime, setShowTime] = useState(true);
   const [follow, setFollow] = useState(true);
+  const [paused, setPaused] = useState<Pause | null>(null);
+  const [showRules, setShowRules] = useState(false);
+  const [newRule, setNewRule] = useState<HighlightRule>({ pattern: '', color: 'yellow' });
+  const [recording, setRecording] = useState<{ name: string; rec: LineRecorder } | null>(null);
+  const [signals, setSignals] = useState<{ dtr: boolean | null; rts: boolean | null }>({ dtr: null, rts: null });
   const [input, setInput] = useState('');
   const [, setTick] = useState(0);
   const session = useRef(new MonitorSession());
@@ -64,9 +86,9 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
   const portRef = useRef<SerialPort | null>(null);
   const reconRef = useRef<AbortController | null>(null);
   const history = useRef(new CommandHistory(historyList));
-  // onClose runs long after the render that opened the port: read settings through a ref.
-  const live = useRef({ autoReconnect, lastPort, useSim });
-  live.current = { autoReconnect, lastPort, useSim };
+  // Callbacks that run long after the render that made them read current settings through a ref.
+  const live = useRef({ autoReconnect, lastPort, useSim, pauseOnError, paused });
+  live.current = { autoReconnect, lastPort, useSim, pauseOnError, paused };
 
   useEffect(() => {
     let last = -1;
@@ -80,14 +102,37 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     return () => clearInterval(id);
   }, [active]);
 
-  // Stop reconnecting and close the port when the app goes away.
+  // Pause on the first error line, so it does not scroll away.
+  useEffect(
+    () =>
+      session.current.onLine((l) => {
+        const { pauseOnError: on, paused: p } = live.current;
+        if (on && !p && l.kind === 'rx' && l.level === 'E' && l.seq) {
+          const next: Pause = { seq: l.seq, at: l.at, why: 'error' };
+          live.current.paused = next;
+          setPaused(next);
+        }
+      }),
+    [],
+  );
+
+  // Recording: append every finished line to the chosen file.
+  useEffect(() => (recording ? session.current.onLine((l) => recording.rec.add(l)) : undefined), [recording]);
+
+  // Stop reconnecting, recording and close the port when the app goes away.
+  const recRef = useRef(recording);
+  recRef.current = recording;
   useEffect(
     () => () => {
       reconRef.current?.abort();
       void linkRef.current?.close();
+      void recRef.current?.rec.close();
     },
     [],
   );
+
+  // DTR/RTS state is unknown until the user sets it on a new connection.
+  useEffect(() => setSignals({ dtr: null, rts: null }), [link]);
 
   const onClose = (error?: string) => {
     linkRef.current = null;
@@ -181,10 +226,24 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     } else await link?.resetTarget?.();
   };
 
+  const toggleSignal = async (which: 'dtr' | 'rts') => {
+    if (!link?.setSignals) return;
+    const value = !signals[which];
+    try {
+      await link.setSignals(which === 'dtr' ? { dataTerminalReady: value } : { requestToSend: value });
+      setSignals((s) => ({ ...s, [which]: value }));
+      session.current.note(`--- ${which.toUpperCase()} ${value ? 'on' : 'off'} ---`);
+    } catch (e) {
+      f.logger.error(`Serial monitor: cannot set ${which.toUpperCase()}: ${errorMessage(e)}`);
+    }
+  };
+
   const sendText = async (text: string) => {
     if (!link || (!text && EOL[eol] === '')) return false;
     try {
-      await link.write(new TextEncoder().encode(text + EOL[eol]));
+      const bytes = new TextEncoder().encode(text + EOL[eol]);
+      await link.write(bytes);
+      session.current.sent(bytes);
       session.current.note(text, 'tx');
       return true;
     } catch (e) {
@@ -217,11 +276,53 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     setSaved([...saved.filter((c) => c.text !== text), { label: label.trim() || text, text }]);
   };
 
+  const togglePause = () => {
+    if (paused) return setPaused(null);
+    const last = session.current.lines.at(-1);
+    if (last?.seq) setPaused({ seq: last.seq, at: last.at, why: 'manual' });
+  };
+
+  const startRecording = async () => {
+    const pick = savePicker();
+    if (!pick) return;
+    try {
+      const handle = await pick({
+        suggestedName: `serial-${new Date().toISOString().replace(/[:.]/g, '-')}.log`,
+        types: [{ description: 'Log file', accept: { 'text/plain': ['.log', '.txt'] } }],
+      });
+      const rec = new LineRecorder(await handle.createWritable(), (e) => {
+        f.logger.error(`Serial monitor: writing ${handle.name} failed: ${errorMessage(e)}`);
+        setRecording(null);
+      });
+      setRecording({ name: handle.name, rec });
+      session.current.note(`--- recording to ${handle.name} ---`);
+      f.logger.info(`Serial monitor: recording to ${handle.name}`);
+    } catch (e) {
+      if ((e as DOMException)?.name !== 'AbortError') f.logger.error(`Serial monitor: ${errorMessage(e)}`);
+    }
+  };
+
+  const stopRecording = async () => {
+    const r = recording;
+    if (!r) return;
+    session.current.note(`--- recording stopped ---`);
+    setRecording(null);
+    await r.rec.close();
+    f.logger.success(`Serial monitor: saved ${r.rec.lines.toLocaleString()} lines to ${r.name}`);
+  };
+
+  const addRule = () => {
+    if (!compilePattern(newRule.pattern)) return;
+    setRules([...rules.filter((r) => r.pattern !== newRule.pattern), newRule]);
+    setNewRule({ pattern: '', color: newRule.color });
+  };
+
   const s = session.current;
   const tags = useMemo(() => [...s.tags].sort((a, b) => a[0].localeCompare(b[0])), [s, s.version]); // eslint-disable-line react-hooks/exhaustive-deps
+  const highlight = useMemo(() => compileRules(rules), [rules]);
 
   const shown = useMemo(() => {
-    const pending = s.pending();
+    const pending = paused ? null : s.pending();
     const all = pending ? [...s.lines, pending] : s.lines;
     let q: RegExp | null = null;
     try {
@@ -232,6 +333,7 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     const out: MonitorLine[] = [];
     for (let i = all.length - 1; i >= 0 && out.length < SHOWN; i--) {
       const l = all[i];
+      if (paused && l.seq !== undefined && l.seq > paused.seq) continue;
       if (!plain && l.kind === 'rx') {
         if (l.level ? !levels[l.level] : !showUnleveled) continue;
         if (tag && l.tag !== tag) continue;
@@ -240,15 +342,17 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
       out.push(l);
     }
     return out.reverse();
-  }, [s, s.version, plain, levels, showUnleveled, tag, query]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [s, s.version, plain, levels, showUnleveled, tag, query, paused]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const rows = useMemo(() => (hex ? hexRows(s.raw, HEX_ROWS) : []), [s, s.version, hex]); // eslint-disable-line react-hooks/exhaustive-deps
+  const newSincePause = paused ? s.lines.filter((l) => (l.seq ?? 0) > paused.seq).length : 0;
 
   useLayoutEffect(() => {
-    if (follow && body.current) body.current.scrollTop = body.current.scrollHeight;
+    if ((follow || paused) && body.current) body.current.scrollTop = body.current.scrollHeight;
   });
 
   const exportTxt = () => {
-    const text = s.lines.map((l) => `${fmtClock(l.at)}  ${l.kind === 'tx' ? '> ' : ''}${stripAnsi(l.text)}`).join('\n');
-    download(`serial-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`, text + '\n', 'text/plain');
+    download(`serial-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`, s.lines.map(formatLogLine).join('\n') + '\n', 'text/plain');
   };
 
   const toggleLevel = (lv: LogLevel) => setLevels((x) => ({ ...x, [lv]: !x[lv] }));
@@ -264,6 +368,14 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
       : !useSim && lastPort
         ? `○ last port: ${portLabel(lastPort)}`
         : '○ not connected';
+
+  const timeCell = (l: MonitorLine, prev: MonitorLine | undefined) =>
+    timeMode === 'off' ? null : <span className="t">{timeMode === 'clock' ? clockTime(l.at) : prev ? deltaTime(l.at - prev.at) : '+0.000'}</span>;
+  const hlClass = (l: MonitorLine) => {
+    const c: HighlightColor | null = l.kind === 'rx' ? highlight(l.text) : null;
+    return c ? ` hl hl-${c}` : '';
+  };
+  const canRecord = !!savePicker();
 
   return (
     <div className="view serial" style={{ display: active ? undefined : 'none' }}>
@@ -322,19 +434,43 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
         >
           ⟲ Reset target
         </button>
+        {link?.setSignals && (
+          <span className="signals">
+            {(['dtr', 'rts'] as const).map((k) => (
+              <button
+                key={k}
+                className={'small sig' + (signals[k] ? ' on' : signals[k] === false ? ' off' : '')}
+                onClick={() => void toggleSignal(k)}
+                aria-pressed={!!signals[k]}
+                title={`${k.toUpperCase()} line: ${signals[k] === null ? 'not set yet' : signals[k] ? 'on (asserted)' : 'off'}. Click to switch. Some boards use DTR/RTS for reset or boot mode.`}
+              >
+                {k.toUpperCase()}
+              </button>
+            ))}
+          </span>
+        )}
         <span className="grow" />
         <button
           className={'small plaintoggle' + (plain ? ' on' : '')}
           onClick={() => setPlain(!plain)}
+          disabled={hex}
           title="Show the raw text without log levels, colours or filters"
           aria-pressed={plain}
         >
           {plain ? 'Plain text: on' : 'Plain text: off'}
         </button>
+        <button
+          className={'small plaintoggle' + (hex ? ' on' : '')}
+          onClick={() => setHex(!hex)}
+          title="Show the bytes as hex and ASCII, received and sent (last 1 MiB)"
+          aria-pressed={hex}
+        >
+          {hex ? 'Hex: on' : 'Hex: off'}
+        </button>
       </div>
 
       <div className="toolbar swobar">
-        {!plain && (
+        {!plain && !hex && (
           <div className="levels">
             {LOG_LEVELS.map((lv) => (
               <button
@@ -356,35 +492,113 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
             </select>
           </div>
         )}
-        <input className="swofilter" placeholder="Search (regex)" value={query} onChange={(e) => setQuery(e.target.value)} />
-        <label className="check"><input type="checkbox" checked={showTime} onChange={(e) => setShowTime(e.target.checked)} />Time</label>
+        {!hex && <input className="swofilter" placeholder="Search (regex)" value={query} onChange={(e) => setQuery(e.target.value)} />}
+        <select className="timesel" value={timeMode} onChange={(e) => setTimeMode(e.target.value as TimeMode)} title="Time column: clock time, or time since the previous line">
+          {Object.entries(TIME_MODES).map(([k, v]) => <option key={k} value={k}>Time: {v}</option>)}
+        </select>
         <label className="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow(e.target.checked)} />Follow</label>
+        {!hex && (
+          <>
+            <label className="check" title="Stop the view at the first error line so it does not scroll away; data keeps arriving">
+              <input type="checkbox" checked={pauseOnError} onChange={(e) => setPauseOnError(e.target.checked)} />
+              Pause on error
+            </label>
+            <button className={'small' + (paused ? ' on' : '')} onClick={togglePause} title="Freeze the view; data keeps arriving">
+              {paused ? '▶ Resume' : '⏸ Pause'}
+            </button>
+          </>
+        )}
         <span className="grow" />
+        {!hex && (
+          <button className={'small' + (showRules ? ' on' : '')} onClick={() => setShowRules(!showRules)} title="Colour lines that match your own patterns">
+            Highlight{rules.length ? ` (${rules.length})` : ''}
+          </button>
+        )}
+        {recording ? (
+          <button className="small rec on" onClick={() => void stopRecording()} title={`Recording to ${recording.name}`}>
+            ■ Stop recording ({recording.rec.lines.toLocaleString()})
+          </button>
+        ) : (
+          <button
+            className="small rec"
+            onClick={() => void startRecording()}
+            disabled={!canRecord}
+            title={canRecord ? 'Write every line to a file as it arrives, for long runs' : 'Recording to a file needs Chrome or Edge on desktop'}
+          >
+            ● Record…
+          </button>
+        )}
         <button className="small" onClick={() => s.clear()}>Clear</button>
         <button className="small" onClick={exportTxt} disabled={!s.lines.length}>Export .txt</button>
       </div>
 
-      <div className={'swobody mono' + (plain ? ' plain' : '')} ref={body}>
-        {!s.lines.length && !s.pending() && (
+      {showRules && !hex && (
+        <div className="rules">
+          <input
+            className="mono"
+            placeholder="Pattern (regex), e.g. timeout|overrun"
+            value={newRule.pattern}
+            onChange={(e) => setNewRule({ ...newRule, pattern: e.target.value })}
+            onKeyDown={(e) => e.key === 'Enter' && addRule()}
+            aria-invalid={!!newRule.pattern && !compilePattern(newRule.pattern)}
+          />
+          <select value={newRule.color} onChange={(e) => setNewRule({ ...newRule, color: e.target.value as HighlightColor })}>
+            {HIGHLIGHT_COLORS.map((c) => <option key={c}>{c}</option>)}
+          </select>
+          <button className="small" onClick={addRule} disabled={!compilePattern(newRule.pattern)}>Add</button>
+          {rules.map((r) => (
+            <span key={r.pattern} className={`rule hl-${r.color}`}>
+              <code>{r.pattern}</code>
+              <button className="small x" onClick={() => setRules(rules.filter((x) => x !== r))} aria-label={`Remove ${r.pattern}`}>×</button>
+            </span>
+          ))}
+          {!rules.length && <span className="muted">No rules yet. Matching lines get a coloured bar and background; the first matching rule wins.</span>}
+        </div>
+      )}
+
+      {paused && !hex && (
+        <div className="pausebar">
+          ⏸ {paused.why === 'error' ? 'Paused at an error line' : 'Paused'} ({clockTime(paused.at)}) · {newSincePause.toLocaleString()} new lines since
+          <button className="small" onClick={() => setPaused(null)}>▶ Resume</button>
+        </div>
+      )}
+
+      <div className={'swobody mono' + (plain && !hex ? ' plain' : '') + (hex ? ' hex' : '')} ref={body}>
+        {!s.lines.length && !s.pending() && !s.raw.length && (
           <div className="muted swohint">
             Connect to the board's UART (for example the ST-LINK virtual COM port). ESP-IDF style lines such as
             <code> E (1234) TAG: message</code>, Zephyr logs and lines with ERROR / WARN / INFO / DEBUG are coloured by level.
           </div>
         )}
-        {shown.map((l, i) =>
-          plain ? (
-            <div key={i} className={'mline ' + l.kind}>
-              {showTime && <span className="t">{fmtClock(l.at)}</span>}
-              <span className="x">{l.kind === 'tx' ? '> ' : ''}{stripAnsi(l.text)}</span>
-            </div>
-          ) : (
-            <div key={i} className={`mline ${l.kind}` + (l.level ? ` L${l.level}` : '')}>
-              {showTime && <span className="t">{fmtClock(l.at)}</span>}
-              <span className={'badge' + (l.level ? ` b${l.level}` : '')}>{l.kind === 'tx' ? '>' : l.kind === 'event' ? '·' : l.level ?? ''}</span>
-              <span className="x">{l.text.includes('\x1b') ? <Colored text={l.text} /> : l.text}</span>
-            </div>
-          ),
-        )}
+        {hex
+          ? rows.map((r, i) => (
+              <div key={i} className={'hrow ' + r.dir}>
+                {timeMode !== 'off' && <span className="t">{timeMode === 'clock' ? clockTime(r.at) : i ? deltaTime(r.at - rows[i - 1].at) : '+0.000'}</span>}
+                <span className="dir">{r.dir === 'rx' ? 'RX' : 'TX'}</span>
+                <span className="off">{r.offset.toString(16).padStart(8, '0')}</span>
+                <span className="hx">
+                  {Array.from(r.bytes, (b, k) => (
+                    <Fragment key={k}>{(k === 8 ? '  ' : k ? ' ' : '') + hexOf(b)}</Fragment>
+                  ))}
+                  {'   '.repeat(16 - r.bytes.length) + (r.bytes.length <= 8 ? ' ' : '')}
+                </span>
+                <span className="asc">{Array.from(r.bytes, asciiOf).join('')}</span>
+              </div>
+            ))
+          : shown.map((l, i) =>
+              plain ? (
+                <div key={i} className={'mline ' + l.kind + hlClass(l)}>
+                  {timeCell(l, shown[i - 1])}
+                  <span className="x">{l.kind === 'tx' ? '> ' : ''}{stripAnsi(l.text)}</span>
+                </div>
+              ) : (
+                <div key={i} className={`mline ${l.kind}` + (l.level ? ` L${l.level}` : '') + hlClass(l)}>
+                  {timeCell(l, shown[i - 1])}
+                  <span className={'badge' + (l.level ? ` b${l.level}` : '')}>{l.kind === 'tx' ? '>' : l.kind === 'event' ? '·' : l.level ?? ''}</span>
+                  <span className="x">{l.text.includes('\x1b') ? <Colored text={l.text} /> : l.text}</span>
+                </div>
+              ),
+            )}
       </div>
 
       <div className="macros">
@@ -424,6 +638,7 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
         <span className="muted swostats">
           {(s.bytes / 1024).toFixed(1)} KB · {s.lines.length.toLocaleString()} lines
           {s.dropped ? ` · ${s.dropped.toLocaleString()} old lines dropped` : ''}
+          {recording ? ` · ● ${recording.name}` : ''}
         </span>
       </div>
     </div>

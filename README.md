@@ -9,7 +9,7 @@ It is modelled on STM32CubeProgrammer and runs entirely in the browser through W
 | **UART bootloader** (AN3155) | Web Serial | Same, plus optional DTR/RTS auto boot entry and readout unprotect |
 | **USB DFU** (DfuSe, AN3156) | WebUSB | Same, using the chip's USB system bootloader |
 | **SWO trace** | WebUSB (ST-LINK) | Live ITM console: printf text and values from the target, per-port view, filter, export |
-| **Serial monitor** | Web Serial (any USB-UART, ST-LINK VCP) | UART log view: Error/Warn/Info/Debug/Verbose levels as in ESP-IDF, tag and regex filters, ANSI colours, a plain-text toggle, reset the target from the tab (ST-LINK) to capture the boot log, auto-reconnect, command history and saved commands, export |
+| **Serial monitor** | Web Serial (any USB-UART, ST-LINK VCP) | UART log view: Error/Warn/Info/Debug/Verbose levels as in ESP-IDF, tag and regex filters, ANSI colours, a plain-text toggle, reset the target from the tab (ST-LINK) to capture the boot log, auto-reconnect, command history and saved commands, hex view, highlight rules, pause on error, time between lines, record to file, DTR/RTS, export |
 | **Simulator** | in-memory | Byte-accurate UART bootloader model, for trying the app without hardware |
 
 File formats: Intel HEX, Motorola S-record, ELF (`.elf/.axf/.out`) and raw `.bin` with a start address you choose.

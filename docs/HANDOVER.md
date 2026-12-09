@@ -15,7 +15,7 @@ The ST-LINK and USB DFU paths are written to spec but have not yet been run on r
 | Branch | `master` (deploys on every push) |
 | Stack | TypeScript 5.6, React 18, Vite 5.4, Vitest 2.1 |
 | Browser APIs | Web Serial (UART), WebUSB (ST-LINK, DFU); Chromium only |
-| Tests | 153 unit and integration tests, all passing, no hardware needed |
+| Tests | 161 unit and integration tests, all passing, no hardware needed |
 | Design doc | [ARCHITECTURE.md](ARCHITECTURE.md) |
 
 ## Architecture
@@ -76,7 +76,7 @@ ST-LINK flash programming by family:
 
 SWO trace: live ITM console over ST-LINK (WebUSB, no OpenOCD), decoders copied from DD-SWOV. Families: F1, F2, F3, F4, F7, G4, L4, WB, L5, U5. Tested on hardware (STM32F722 + ST-LINK/V2-1), a fake probe and a simulated stream.
 
-Serial monitor: UART log console over Web Serial. Shows Error/Warn/Info/Debug/Verbose levels (ESP-IDF, Zephyr and keyword formats), filters by tag and regex, shows ANSI colours, has a plain-text toggle, and sends lines with a chosen line ending, with ↑/↓ history and saved one-click commands. It can reset the target through the ST-LINK to capture the boot log, and reopens the port by itself after an unplug. Tested with the simulated device in headless Chrome and on hardware (STM32F722 USART2 through the ST-LINK/V2-1 VCP on a Nucleo MB1136, 115200 8N1).
+Serial monitor: UART log console over Web Serial. Shows Error/Warn/Info/Debug/Verbose levels (ESP-IDF, Zephyr and keyword formats), filters by tag and regex, shows ANSI colours, has a plain-text toggle, and sends lines with a chosen line ending, with ↑/↓ history and saved one-click commands. It can reset the target through the ST-LINK to capture the boot log, and reopens the port by itself after an unplug. Also: hex view, highlight rules, pause (by hand or on the first error), time since the previous line, recording to a file and DTR/RTS buttons. Tested with the simulated device in headless Chrome and on hardware (STM32F722 USART2 through the ST-LINK/V2-1 VCP on a Nucleo MB1136, 115200 8N1).
 
 File formats: Intel HEX, Motorola S-record, ELF32 (PT_LOAD at physical address) and raw BIN with a chosen base address.
 
