@@ -316,3 +316,4 @@ The app detects missing APIs and shows these instructions in-page.
 | 4c | SWO plotter, DWT profiler (ISR markers, PC sampling), ELF symbols in the SWO tab | done (tested on an F722) |
 | 4d | Serial monitor with ESP-IDF-style log levels and a plain-text mode | done |
 | 5 | Optional native agent transport (for Firefox / locked-down PCs) | planned |
+| 6 | Debug tools over SWD (variable watch, SVD register viewer, fault read-out, mini debugger, RTT), auto re-flash, update links, production mode; see HANDOVER tasks 19–26 | future |

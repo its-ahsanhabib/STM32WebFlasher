@@ -126,7 +126,7 @@ The largest risk is that no hardware path has run on a real chip, so first use m
 
 ## Remaining work
 
-The next step is a hardware bench test of all three real interfaces (P0); new features come after that, starting with option bytes and the missing ST-LINK families.
+The next step is a hardware bench test of all three real interfaces (P0); new features come after that, starting with option bytes and the missing ST-LINK families. Tasks 19–26 are future scope: ideas agreed on 2026-12-09 and not scheduled yet. Faster ST-LINK programming is task 10, and work that needs other hardware is tasks 1–7, 15 and 17.
 
 | # | Task | Priority | Status | Done when |
 | --- | --- | --- | --- | --- |
@@ -148,3 +148,11 @@ The next step is a hardware bench test of all three real interfaces (P0); new fe
 | 16 | Port DD-SWOV's plotter, DWT profiler and ELF symbols into the SWO tab | P2 | Done 2026-12-09 (F722: TIM2/SysTick/TIM3 timing from port-31 markers, hotspots by function from the ELF). Left: Gantt timeline, recording/replay | Data ports plot live; exception trace and PC sampling show interrupt and hotspot tables |
 | 17 | SWO for STM32H7 (SWO unit at 0x5C003000, separate trace clock) | P2 | Not started | printf captured on an H743 Nucleo |
 | 18 | Test the Serial monitor on hardware (ST-LINK VCP and a USB-UART adapter) | P1 | In progress | Done 2026-12-09 on STM32F722 + ST-LINK/V2-1 VCP (MB1136) at 115200: test log lines received and shown. Reset target via ST-LINK checked on the same board. Left: confirm each level badge and plain mode on hardware, auto-reconnect after a real unplug, USB-UART adapter, 921600, 10-minute run. Target: Logs from a board at 115200 and 921600 shown with correct levels, and no lost lines over 10 minutes |
+| 19 | Live variable watch: read globals by ELF name over SWD while the core runs, table + live plot | P2 | Future | Several variables on the F722 update at 10 Hz or more without halting the core; values match the firmware |
+| 20 | Peripheral register viewer from ST SVD files (decoded bit fields, editable) | P2 | Future | GPIO/RCC/TIM registers of the F722 shown and edited with field names from its SVD |
+| 21 | Read the fault over SWD: halt, read CFSR/HFSR/MMFAR/BFAR and the stacked frame, reuse the HardFault decoder | P2 | Future | A deliberate fault on the F722 is decoded with no UART or SWO output from the firmware |
+| 22 | Mini debugger: halt/step/run, core registers, FPB breakpoints on ELF function names | P3 | Future | Break on a function, step and read registers on the F722 |
+| 23 | SEGGER RTT console over SWD (also for Cortex-M0/M0+, which have no SWO) | P2 | Future | RTT text from test firmware shown with no lost bytes at full speed |
+| 24 | Auto re-flash when the build output changes (File System Access API) | P3 | Future | Saving a new .elf/.hex reprograms and resets the board without a click |
+| 25 | Firmware update link: `?fw=<url>` opens the page with the file loaded (CORS-enabled hosts) | P3 | Future | One link takes a user from opening the page to a programmed board |
+| 26 | Production mode: program boards in a row, write a serial number or unique ID per board, CSV log | P3 | Future | Ten boards programmed in a row with distinct serials and a complete log |
