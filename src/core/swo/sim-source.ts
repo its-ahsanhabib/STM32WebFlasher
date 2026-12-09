@@ -10,6 +10,11 @@ export class SimSwoSource implements SwoSource {
   readonly unavailable = null;
   private timer: ReturnType<typeof setInterval> | null = null;
 
+  /** The simulated target pretends to run from HSI at 16 MHz, like a chip after reset. */
+  async detectClock() {
+    return { hz: 16e6, describe: 'Simulator: HSI 16 MHz' };
+  }
+
   async start(o: SwoStartOptions, onData: (chunk: Uint8Array) => void): Promise<string[]> {
     let tick = 0;
     const cyclesPerTick = Math.round(o.cpuHz / 20); // 50 ms

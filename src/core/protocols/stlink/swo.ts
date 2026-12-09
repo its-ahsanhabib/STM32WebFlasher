@@ -3,6 +3,8 @@ import { FlasherError } from '../../util/errors';
 import { Logger } from '../../util/log';
 import { generateCommands } from '../../swo/commandGen';
 import { SwoSource, SwoStartOptions } from '../../swo/source';
+import { ClockGuess, detectHclk } from '../../swo/clock';
+import { Family } from '../../targets/devices';
 import { StLink, supportsTrace, traceMaxHz } from './stlink';
 
 /** TPI_CSPSR: current parallel port size; 1 = one pin (SWO). Not in DD-SWOV's register list. */
@@ -25,6 +27,8 @@ export class StlinkSwo implements SwoSource {
   readonly unavailable: string | null;
   private running = false;
   private loop: Promise<void> | null = null;
+  /** STM32 family, for clock detection. */
+  family?: Family;
 
   constructor(
     private st: SwoDebugAccess,
@@ -41,8 +45,14 @@ export class StlinkSwo implements SwoSource {
         : (reason ?? 'SWO is not supported for this device.');
   }
 
-  static forProbe(st: StLink, familyId: string | null, reason: string | undefined, log: Logger): StlinkSwo {
-    return new StlinkSwo(st, familyId, reason, { maxBaud: traceMaxHz(st), supported: supportsTrace(st) }, log);
+  static forProbe(st: StLink, family: Family, familyId: string | null, reason: string | undefined, log: Logger): StlinkSwo {
+    const swo = new StlinkSwo(st, familyId, reason, { maxBaud: traceMaxHz(st), supported: supportsTrace(st) }, log);
+    swo.family = family;
+    return swo;
+  }
+
+  detectClock(): Promise<ClockGuess | null> {
+    return detectHclk(this.family, (a) => this.st.readReg32(a));
   }
 
   /** Returns warnings to show (baud error, family notes). */

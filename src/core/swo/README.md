@@ -13,6 +13,7 @@ They are pure TypeScript with no Node or DOM APIs, so they run unchanged in the 
 | `exceptions.ts` | `src/core/exceptions.ts` | none |
 | `profiler.ts` | `src/core/profiler.ts` | none (not wired into the UI yet) |
 | `isrMarkers.ts` | `src/core/isrMarkers.ts` | none (not wired into the UI yet) |
+| `ansi.ts` | `src/ui/lib/ansi.ts` | `stripAnsi()` added for filtering and export |
 | `commandGen.ts` | `src/core/commandGen.ts` | `GenOutput.regs` exposes the register writes behind `mww` |
 
 Tests copied from `src/core/__tests__/` live in `tests/swo/`. The engine-level ISR-marker test was
@@ -20,8 +21,9 @@ left out because it drives DD-SWOV's Node engine; `tests/swo/fixtures/` holds DD
 
 Written for this project (not in DD-SWOV):
 
-- `session.ts`: browser replacement for DD-SWOV's `engine.ts`. It turns raw SWO bytes into console lines and stats.
+- `session.ts`: browser replacement for DD-SWOV's `engine.ts`. It turns raw SWO bytes into console lines and stats, with a type for each port (text, int, uint, hex, float32, hide).
 - `source.ts`: the `SwoSource` interface that programmers offer, plus the STM32 family → command-generator mapping.
+- `clock.ts`: works out HCLK from the RCC registers (F1/F3, F2/F4/F7, L4/G4) so the SWO prescaler matches the firmware.
 - `sim-source.ts`: a simulated ITM stream for the Simulator connection.
 - `../protocols/stlink/swo.ts`: sets up TPIU/ITM/DWT over SWD and polls the ST-LINK trace endpoint.
 

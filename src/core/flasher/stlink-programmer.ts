@@ -84,7 +84,7 @@ export class StlinkProgrammer implements Programmer {
       },
     };
     const fam = swoFamilyId(dev.family);
-    this.swo = StlinkSwo.forProbe(st, fam.id, fam.reason, log);
+    this.swo = StlinkSwo.forProbe(st, dev.family, fam.id, fam.reason, log);
     log.info(`${st.model.name} ${await st.firmwareString()} → ${dev.name}, ${flashKB} KB flash`);
     return {
       name: dev.name,

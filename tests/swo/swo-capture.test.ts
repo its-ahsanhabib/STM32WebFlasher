@@ -1,11 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { SwoSession } from '../../src/core/swo/session';
+import { defaultPortTypes, formatValue, PortType, SwoSession } from '../../src/core/swo/session';
+import { parseAnsi, stripAnsi } from '../../src/core/swo/ansi';
+import { detectHclk } from '../../src/core/swo/clock';
 import { localTs, overflow, stim, sync } from '../../src/core/swo/itmEncoder';
 import { StlinkSwo, SwoDebugAccess } from '../../src/core/protocols/stlink/swo';
 import { swoFamilyId, SwoStartOptions } from '../../src/core/swo/source';
 import { StLink } from '../../src/core/protocols/stlink/stlink';
 import { Logger } from '../../src/core/util/log';
 
+/** Port types with the given ports as text and every other port as int. */
+const textOn = (...ports: number[]): PortType[] => defaultPortTypes().map((_, i) => (ports.includes(i) ? 'text' : 'int'));
 const bytes = (...parts: number[][]) => Uint8Array.from(parts.flat());
 const chars = (port: number, s: string) => {
   const out: number[] = [];
@@ -20,8 +24,35 @@ const chars = (port: number, s: string) => {
 };
 
 describe('SWO session (console model)', () => {
+  it('formats number ports by type, including float32', () => {
+    expect(formatValue('float32', 0x3effefbd, 4)).toBe('0.4998759');
+    expect(formatValue('uint', 0xfffe, 2)).toBe('65534');
+    expect(formatValue('hex', 0x6b22, 2)).toBe('0x6b22');
+    expect(formatValue('int', 0x80, 1)).toBe('-128  (0x80)');
+    expect(formatValue('float32', 0x12, 1)).toMatch(/not 32-bit/);
+  });
+
+  it('hides port 31 by default but counts it, and reformats captured lines when a type changes', () => {
+    const s = new SwoSession({ cpuHz: 16e6 });
+    s.feed(bytes(stim(31, 4, 0xdeadbeef), stim(31, 4, 1), stim(1, 4, 0x3f800000)));
+    s.flush();
+    expect(s.lines.length).toBe(1);
+    expect(s.portCounts[31]).toBe(2);
+    expect(s.display(s.lines[0])).toBe('1065353216  (0x3f800000)');
+    s.setPortType(1, 'float32');
+    expect(s.display(s.lines[0])).toBe('1');
+  });
+
+  it('closes an unfinished text line when its port stops being text', () => {
+    const s = new SwoSession({ cpuHz: 16e6 });
+    s.feed(bytes(chars(0, 'half')));
+    s.setPortType(0, 'hex');
+    expect(s.lines.map((l) => l.text)).toEqual(['half']);
+    expect(s.partials()).toEqual([]);
+  });
+
   it('assembles text lines from 1/2/4-byte stimulus writes, split across chunks', () => {
-    const s = new SwoSession({ cpuHz: 72e6, textPorts: 0b11 });
+    const s = new SwoSession({ cpuHz: 72e6, portTypes: textOn(0, 1) });
     const stream = bytes(sync(), chars(0, 'hello\r\nwor'), chars(1, 'other\n'), chars(0, 'ld\n'));
     for (let i = 0; i < stream.length; i += 3) s.feed(stream.subarray(i, i + 3));
     s.flush();
@@ -34,21 +65,21 @@ describe('SWO session (console model)', () => {
   });
 
   it('keeps an unfinished line as a partial', () => {
-    const s = new SwoSession({ cpuHz: 72e6, textPorts: 1 });
+    const s = new SwoSession({ cpuHz: 72e6, portTypes: textOn(0) });
     s.feed(bytes(chars(0, 'abc')));
     expect(s.partials().map((p) => p.text)).toEqual(['abc']);
   });
 
   it('shows data ports as signed numbers and reports overflows', () => {
-    const s = new SwoSession({ cpuHz: 72e6, textPorts: 1 });
+    const s = new SwoSession({ cpuHz: 72e6, portTypes: textOn(0) });
     s.feed(bytes(stim(2, 2, 0xfffe), stim(3, 4, 1234), overflow()));
     s.flush();
-    expect(s.lines.map((l) => l.text)).toEqual(['-2  (0xfffe)', '1234  (0x000004d2)', 'ITM overflow: the target dropped trace data']);
+    expect(s.lines.map((l) => s.display(l))).toEqual(['-2  (0xfffe)', '1234  (0x000004d2)', 'ITM overflow: the target dropped trace data']);
     expect(s.stats.overflows).toBe(1);
   });
 
   it('converts ITM timestamps to seconds with the CPU clock', () => {
-    const s = new SwoSession({ cpuHz: 1e6, textPorts: 1 });
+    const s = new SwoSession({ cpuHz: 1e6, portTypes: textOn(0) });
     s.feed(bytes(sync(), chars(0, 'a\n'), localTs(500_000), chars(0, 'b\n'), localTs(500_000)));
     s.flush();
     expect(s.stats.timeSource).toBe('itm');
@@ -56,11 +87,61 @@ describe('SWO session (console model)', () => {
   });
 
   it('caps the line buffer', () => {
-    const s = new SwoSession({ cpuHz: 1e6, textPorts: 0, maxLines: 10 });
+    const s = new SwoSession({ cpuHz: 1e6, portTypes: textOn(), maxLines: 10 });
     s.feed(bytes(...Array.from({ length: 25 }, (_, i) => stim(5, 1, i))));
     s.flush();
     expect(s.lines.length).toBe(10);
     expect(s.dropped).toBe(15);
+  });
+});
+
+describe('ANSI colours in text ports', () => {
+  it('parses SGR colours and strips them for filtering and export', () => {
+    const line = '#7859 \x1b[33mWARN \x1b[0m main loop';
+    expect(stripAnsi(line)).toBe('#7859 WARN  main loop');
+    const spans = parseAnsi(line);
+    expect(spans.map((x) => x.text)).toEqual(['#7859 ', 'WARN ', ' main loop']);
+    expect(spans[1].fg).toBeTruthy();
+    expect(spans[2].fg).toBeUndefined();
+  });
+});
+
+describe('core clock detection from RCC', () => {
+  const regs = (m: Record<number, number>) => async (a: number) => m[a] ?? 0;
+
+  it('STM32F722 on HSI (register values read from a real board) → 16 MHz', async () => {
+    const g = await detectHclk('F7', regs({ 0x40023808: 0x00000000, 0x40023804: 0x24003010 }));
+    expect(g?.hz).toBe(16e6);
+  });
+
+  it('F4 on PLL from HSE 8 MHz → 168 MHz as HSE × 21', async () => {
+    // PLLM=8, PLLN=336, PLLP=2, src=HSE; SWS=PLL
+    const pll = 8 | (336 << 6) | (0 << 16) | (1 << 22);
+    const g = await detectHclk('F4', regs({ 0x40023808: 2 << 2, 0x40023804: pll }));
+    expect(g?.hz).toBeUndefined();
+    expect(g!.hseRatio! * 8e6).toBeCloseTo(168e6);
+  });
+
+  it('F4 on PLL from HSI with AHB /2 → exact', async () => {
+    const pll = 16 | (336 << 6) | (1 << 16); // M=16 N=336 P=4 → 84 MHz
+    const g = await detectHclk('F4', regs({ 0x40023808: (2 << 2) | (8 << 4), 0x40023804: pll }));
+    expect(g?.hz).toBe(42e6);
+  });
+
+  it('F1 Blue Pill: PLL from HSE ×9 → HSE × 9', async () => {
+    const cfgr = (2 << 2) | (1 << 16) | (7 << 18);
+    const g = await detectHclk('F1', regs({ 0x40021004: cfgr }));
+    expect(g!.hseRatio).toBe(9);
+  });
+
+  it('L4 on MSI 4 MHz after reset, G4 on PLL from HSI16 → 170 MHz', async () => {
+    expect((await detectHclk('L4', regs({ 0x40021008: 0, 0x40021000: (6 << 4) | (1 << 3) })))?.hz).toBe(4e6);
+    const pll = 2 | (3 << 4) | (85 << 8) | (0 << 25); // HSI16, M=4, N=85, R=2
+    expect((await detectHclk('G4', regs({ 0x40021008: 3 << 2, 0x4002100c: pll })))?.hz).toBe(170e6);
+  });
+
+  it('returns null for families without a model', async () => {
+    expect(await detectHclk('H7', regs({}))).toBeNull();
   });
 });
 

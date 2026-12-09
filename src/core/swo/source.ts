@@ -1,4 +1,5 @@
 import { Family } from '../targets/devices';
+import { ClockGuess } from './clock';
 
 /** What the user chooses before starting SWO capture. */
 export interface SwoStartOptions {
@@ -25,6 +26,8 @@ export interface SwoSource {
   readonly maxBaud: number;
   /** Why SWO is unavailable for this target, or null when it is available. */
   readonly unavailable: string | null;
+  /** Reads the target's clock tree; null when it cannot be worked out for this family. */
+  detectClock?(): Promise<ClockGuess | null>;
   start(opts: SwoStartOptions, onData: (chunk: Uint8Array) => void, onError: (e: unknown) => void): Promise<string[]>;
   stop(): Promise<void>;
 }

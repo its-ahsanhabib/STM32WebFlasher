@@ -9,16 +9,55 @@ import { TpiuDeformatter } from './tpiuDeformatter';
 export interface SwoLine {
   /** Stimulus port, or -1 for stream events (overflow, sync loss). */
   port: number;
+  /** Text of text and event lines; empty for data lines (see `value`). */
   text: string;
   /** Seconds: ITM time when the target sends timestamps, else host time since start. */
   t: number;
   kind: 'text' | 'data' | 'event';
+  /** Raw value and write size of data lines; formatted when shown, so the port type can change later. */
+  value?: number;
+  size?: 1 | 2 | 4;
+}
+
+/**
+ * How a stimulus port is shown. `text` assembles characters into lines; number types format
+ * each write; `hide` drops the port (it is still counted), e.g. for ISR markers on port 31.
+ */
+export type PortType = 'text' | 'int' | 'uint' | 'hex' | 'float32' | 'hide';
+export const PORT_TYPES: PortType[] = ['text', 'int', 'uint', 'hex', 'float32', 'hide'];
+
+/** Port 0 is printf text, port 31 carries DD-SWOV's ISR markers, the rest are numbers. */
+export function defaultPortTypes(): PortType[] {
+  return Array.from({ length: 32 }, (_, i) => (i === 0 ? 'text' : i === 31 ? 'hide' : 'int'));
+}
+
+const f32 = new DataView(new ArrayBuffer(4));
+
+/** Formats one stimulus write for a number port type. */
+export function formatValue(type: PortType, value: number, size: 1 | 2 | 4): string {
+  const v = value >>> 0;
+  const hex = '0x' + v.toString(16).padStart(size * 2, '0');
+  switch (type) {
+    case 'uint':
+      return String(v);
+    case 'hex':
+      return hex;
+    case 'float32': {
+      if (size !== 4) return `${hex} (not 32-bit)`;
+      f32.setUint32(0, v);
+      return String(+f32.getFloat32(0).toPrecision(7));
+    }
+    default: {
+      const signed = size === 4 ? v | 0 : size === 2 ? (v << 16) >> 16 : (v << 24) >> 24;
+      return `${signed}  (${hex})`;
+    }
+  }
 }
 
 export interface SwoSessionOptions {
   cpuHz: number;
-  /** Bit n set = port n carries text (printf); other ports are shown as numbers. */
-  textPorts: number;
+  /** Type of each port 0..31 (defaults to defaultPortTypes()). */
+  portTypes?: PortType[];
   /** ITM_TCR.TSPrescale divider (1, 4, 16 or 64). */
   tsPrescale?: number;
   tpiu?: boolean;
@@ -49,9 +88,13 @@ export class SwoSession {
   private readonly maxLines: number;
   private overflows = 0;
   private wasInSync = true;
+  private readonly types: PortType[];
+  /** Writes seen per port, hidden ports included. */
+  readonly portCounts = new Array<number>(32).fill(0);
 
   constructor(private readonly opts: SwoSessionOptions) {
     this.maxLines = opts.maxLines ?? 50_000;
+    this.types = [...(opts.portTypes ?? defaultPortTypes())];
     this.decoder = new ItmDecoder((p) => this.onPacket(p));
     this.tpiu = opts.tpiu ? new TpiuDeformatter() : null;
   }
@@ -87,9 +130,30 @@ export class SwoSession {
     };
   }
 
+  portType(port: number): PortType {
+    return this.types[port] ?? 'int';
+  }
+
+  /** Change how a port is shown. Number lines already captured follow; text only applies to new writes. */
+  setPortType(port: number, type: PortType): void {
+    if (this.types[port] === 'text' && type !== 'text') {
+      const p = this.partial.get(port);
+      if (p?.text) this.push({ port, text: p.text, t: p.t, kind: 'text' });
+      this.partial.delete(port);
+    }
+    this.types[port] = type;
+    this.version++;
+  }
+
+  /** The text a line shows (data lines are formatted with the port's current type). */
+  display(l: SwoLine): string {
+    return l.kind === 'data' ? formatValue(this.portType(l.port), l.value!, l.size!) : l.text;
+  }
+
   clear(): void {
     this.lines.length = 0;
     this.partial.clear();
+    this.portCounts.fill(0);
     this.dropped = 0;
     this.version++;
   }
@@ -111,13 +175,12 @@ export class SwoSession {
   private onPacket(p: ItmPacket): void {
     switch (p.type) {
       case 'stim': {
+        this.portCounts[p.port]++;
+        const type = this.portType(p.port);
+        if (type === 'hide') break;
         const t = this.seconds(p.time);
-        if (this.opts.textPorts & (1 << p.port)) this.text(p.port, p.size, p.value, t);
-        else {
-          const v = p.value >>> 0;
-          const signed = p.size === 4 ? v | 0 : p.size === 2 ? (v << 16) >> 16 : (v << 24) >> 24;
-          this.push({ port: p.port, text: `${signed}  (0x${v.toString(16).padStart(p.size * 2, '0')})`, t, kind: 'data' });
-        }
+        if (type === 'text') this.text(p.port, p.size, p.value, t);
+        else this.push({ port: p.port, text: '', t, kind: 'data', value: p.value >>> 0, size: p.size });
         break;
       }
       case 'overflow':
