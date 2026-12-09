@@ -138,10 +138,24 @@ try {
     if (!manifest.icons.some((i) => i.sizes === '512x512') || manifest.display !== 'standalone') throw new Error('manifest incomplete');
     await page.evaluate(() => navigator.serviceWorker.ready);
     await page.reload({ waitUntil: 'networkidle0' });
+    // Wait until the worker controls the page and has cached the page and every asset it loaded:
+    // on a slow runner the cache writes can still be running when the network goes idle.
+    await page.waitForFunction(
+      async () => {
+        if (!navigator.serviceWorker.controller) return false;
+        const urls = [new URL('./', location.href).href, ...[...document.querySelectorAll('script[src], link[rel=stylesheet], link[rel=modulepreload]')].map((e) => e.src || e.href)];
+        for (const u of urls) if (!(await caches.match(u, { ignoreVary: true }))) return false;
+        return true;
+      },
+      { polling: 100, timeout: 15000 },
+    );
     await stopServer(); // the server is gone: everything has to come from the cache
     await page.setOfflineMode(true);
     await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.logo', { timeout: 5000 });
+    await page.waitForSelector('.logo', { timeout: 10000 }).catch(async (e) => {
+      const seen = await page.evaluate(() => `${location.href} | ${document.title} | ${document.body?.innerText.slice(0, 200)}`).catch(() => '?');
+      throw new Error(`${e.message} (page showed: ${seen})`);
+    });
     await click('SWO'); // the app runs, not just the cached HTML
   });
 
