@@ -204,6 +204,15 @@ UART bootloader connection, so it works with any firmware that prints to a UART.
 * The view filters by level (click a chip to show or hide it, double-click to show only that level), "Other"
   (lines with no level), tag and regex. "Plain text" shows the raw text with ANSI removed and no
   filters.
+* **Reset target** calls `Programmer.resetTarget()` (ST-LINK: lock flash, SYSRESETREQ, TRCENA kept), so
+  the boot log is captured without leaving the tab. With the Simulator source it replays the boot banner.
+* **Auto-reconnect** (`monitor/reconnect.ts`): when the port disappears, the tab polls
+  `navigator.serial.getPorts()` for an already-granted port with the same USB VID:PID and reopens it,
+  retrying while Linux briefly holds a new ACM device. Connect reopens the remembered port without
+  the picker; "Choose…" picks another. Web Serial gives no serial number, so two identical adapters
+  cannot be told apart.
+* Send box: ↑/↓ history (`monitor/history.ts`) and one-click saved commands. Baud, format, line
+  ending, last port, history and saved commands are kept in localStorage (`ui/persist.ts`).
 
 ## 6. Windows vs Linux setup
 

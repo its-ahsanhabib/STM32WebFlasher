@@ -2,9 +2,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Flasher } from './useFlasher';
 import { download } from './download';
 import { Colored } from './Ansi';
+import { usePersistent } from './persist';
 import { MonitorLine, MonitorSession } from '../core/monitor/session';
 import { LEVEL_NAMES, LOG_LEVELS, LogLevel } from '../core/monitor/logline';
 import { MonitorLink, openSerialMonitor, openSimulatedMonitor, SerialFormat } from '../core/monitor/link';
+import { CommandHistory, cleanSavedCommands, SavedCommand } from '../core/monitor/history';
+import { findPort, parsePortId, pause, PortId, portId, portLabel, waitForPort } from '../core/monitor/reconnect';
 import { isWebSerialSupported, requestSerialPort } from '../core/transport/serial';
 import { stripAnsi } from '../core/swo/ansi';
 import { errorMessage } from '../core/util/errors';
@@ -20,6 +23,11 @@ const FORMATS: Record<string, Omit<SerialFormat, 'baudRate'>> = {
 };
 const EOL: Record<string, string> = { LF: '\n', CRLF: '\r\n', CR: '\r', None: '' };
 
+const num = (ok: (n: number) => boolean) => (x: unknown) => (typeof x === 'number' && ok(x) ? x : null);
+const oneOf = (keys: string[]) => (x: unknown) => (typeof x === 'string' && keys.includes(x) ? x : null);
+const bool = (x: unknown) => (typeof x === 'boolean' ? x : null);
+const strings = (x: unknown) => (Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string') : null);
+
 const fmtClock = (ms: number) => {
   const d = new Date(ms);
   return `${d.toTimeString().slice(0, 8)}.${String(d.getMilliseconds()).padStart(3, '0')}`;
@@ -32,9 +40,15 @@ const fmtClock = (ms: number) => {
  */
 export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
   const [useSim, setUseSim] = useState(!isWebSerialSupported());
-  const [baud, setBaud] = useState(115200);
-  const [format, setFormat] = useState('8N1');
+  const [baud, setBaud] = usePersistent('serial.baud', 115200, num((n) => BAUDS.includes(n)));
+  const [format, setFormat] = usePersistent('serial.format', '8N1', oneOf(Object.keys(FORMATS)));
+  const [eol, setEol] = usePersistent('serial.eol', 'CRLF', oneOf(Object.keys(EOL)));
+  const [autoReconnect, setAutoReconnect] = usePersistent('serial.autoReconnect', true, bool);
+  const [lastPort, setLastPort] = usePersistent<PortId | null>('serial.lastPort', null, parsePortId);
+  const [saved, setSaved] = usePersistent<SavedCommand[]>('serial.saved', [], cleanSavedCommands);
+  const [historyList, setHistoryList] = usePersistent<string[]>('serial.history', [], strings);
   const [link, setLink] = useState<MonitorLink | null>(null);
+  const [waiting, setWaiting] = useState(false);
   const [plain, setPlain] = useState(false);
   const [levels, setLevels] = useState<Record<LogLevel, boolean>>({ E: true, W: true, I: true, D: true, V: true });
   const [showUnleveled, setShowUnleveled] = useState(true);
@@ -43,11 +57,16 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
   const [showTime, setShowTime] = useState(true);
   const [follow, setFollow] = useState(true);
   const [input, setInput] = useState('');
-  const [eol, setEol] = useState('CRLF');
   const [, setTick] = useState(0);
   const session = useRef(new MonitorSession());
   const body = useRef<HTMLDivElement>(null);
   const linkRef = useRef<MonitorLink | null>(null);
+  const portRef = useRef<SerialPort | null>(null);
+  const reconRef = useRef<AbortController | null>(null);
+  const history = useRef(new CommandHistory(historyList));
+  // onClose runs long after the render that opened the port: read settings through a ref.
+  const live = useRef({ autoReconnect, lastPort, useSim });
+  live.current = { autoReconnect, lastPort, useSim };
 
   useEffect(() => {
     let last = -1;
@@ -61,29 +80,82 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     return () => clearInterval(id);
   }, [active]);
 
-  // Close the port when the app goes away.
-  useEffect(() => () => void linkRef.current?.close(), []);
+  // Stop reconnecting and close the port when the app goes away.
+  useEffect(
+    () => () => {
+      reconRef.current?.abort();
+      void linkRef.current?.close();
+    },
+    [],
+  );
 
-  const connect = async () => {
-    const s = session.current;
-    const onData = (c: Uint8Array) => s.feed(c);
-    const onClose = (error?: string) => {
-      if (error) {
-        f.logger.error(`Serial monitor: ${error}`);
-        s.note(`--- ${error} ---`);
-      }
-      linkRef.current = null;
-      setLink(null);
-    };
+  const onClose = (error?: string) => {
+    linkRef.current = null;
+    setLink(null);
+    if (!error) return;
+    f.logger.error(`Serial monitor: ${error}`);
+    session.current.note(`--- ${error} ---`);
+    const { autoReconnect: auto, lastPort: id, useSim: sim } = live.current;
+    if (auto && !sim && id) void reconnect(id);
+  };
+
+  const attach = (l: MonitorLink, what: string) => {
+    linkRef.current = l;
+    setLink(l);
+    session.current.note(`--- ${what} ---`);
+    f.logger.success(`Serial monitor ${what}`);
+  };
+
+  const openPort = async (port: SerialPort, how: 'connected' | 'reconnected') => {
+    const l = await openSerialMonitor(port, { baudRate: baud, ...FORMATS[format] }, (c) => session.current.feed(c), onClose);
+    portRef.current = port;
+    setLastPort(portId(port));
+    attach(l, `${how}: ${l.name} at ${baud} baud ${format}`);
+  };
+
+  /** Waits for the port to come back after an unplug or re-enumeration, then reopens it. */
+  const reconnect = async (id: PortId) => {
+    reconRef.current?.abort();
+    const ac = new AbortController();
+    reconRef.current = ac;
+    setWaiting(true);
+    session.current.note(`--- waiting for ${portLabel(id)} to come back ---`);
     try {
-      const l = useSim
-        ? openSimulatedMonitor(onData, onClose)
-        : await openSerialMonitor(await requestSerialPort(), { baudRate: baud, ...FORMATS[format] }, onData, onClose);
-      linkRef.current = l;
-      setLink(l);
-      const what = useSim ? 'simulated device' : `${l.name} at ${baud} baud ${format}`;
-      s.note(`--- connected: ${what} ---`);
-      f.logger.success(`Serial monitor connected: ${what}`);
+      for (;;) {
+        const port = await waitForPort(navigator.serial, id, ac.signal);
+        try {
+          await openPort(port, 'reconnected');
+          break;
+        } catch {
+          // Linux often holds a freshly enumerated ACM port for a moment: try again shortly.
+          await pause(1000, ac.signal);
+        }
+      }
+    } catch (e) {
+      if ((e as DOMException)?.name !== 'AbortError') f.logger.error(`Serial monitor: ${errorMessage(e)}`);
+    } finally {
+      if (reconRef.current === ac) {
+        reconRef.current = null;
+        setWaiting(false);
+      }
+    }
+  };
+
+  const cancelReconnect = () => {
+    reconRef.current?.abort();
+    session.current.note('--- reconnect cancelled ---');
+  };
+
+  /** Opens the remembered port without the picker when Chrome still grants it; `choose` forces the picker. */
+  const connect = async (choose = false) => {
+    try {
+      if (useSim) {
+        attach(openSimulatedMonitor((c) => session.current.feed(c), onClose), 'connected: simulated device');
+        return;
+      }
+      let port: SerialPort | null = null;
+      if (!choose && lastPort) port = await findPort(navigator.serial, lastPort, portRef.current);
+      await openPort(port ?? (await requestSerialPort()), 'connected');
     } catch (e) {
       if ((e as DOMException)?.name === 'NotFoundError') return f.logger.warn('Serial monitor: no port selected');
       f.logger.error(`Serial monitor: ${errorMessage(e)}`);
@@ -98,15 +170,51 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     session.current.note('--- disconnected ---');
   };
 
-  const send = async () => {
-    if (!link || (!input && EOL[eol] === '')) return;
+  // Reset: through the connected programmer when it can (ST-LINK), else the simulated firmware.
+  const programmer = f.target ? f.programmer.current : null;
+  const resetVia = programmer?.resetTarget ? (programmer.kind === 'stlink' ? 'ST-LINK' : programmer.kind.toUpperCase()) : link?.resetTarget ? 'simulator' : null;
+  const resetTarget = async () => {
+    session.current.note(`--- target reset (${resetVia}) ---`);
+    if (programmer?.resetTarget) {
+      const p = programmer;
+      await f.run('Reset target', () => p.resetTarget!());
+    } else await link?.resetTarget?.();
+  };
+
+  const sendText = async (text: string) => {
+    if (!link || (!text && EOL[eol] === '')) return false;
     try {
-      await link.write(new TextEncoder().encode(input + EOL[eol]));
-      session.current.note(input, 'tx');
-      setInput('');
+      await link.write(new TextEncoder().encode(text + EOL[eol]));
+      session.current.note(text, 'tx');
+      return true;
     } catch (e) {
       f.logger.error(`Serial monitor send failed: ${errorMessage(e)}`);
+      return false;
     }
+  };
+
+  const send = async () => {
+    const text = input;
+    if (!(await sendText(text))) return;
+    history.current.push(text);
+    setHistoryList([...history.current.list()]);
+    setInput('');
+  };
+
+  const onSendKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') return void send();
+    const next = e.key === 'ArrowUp' ? history.current.up(input) : e.key === 'ArrowDown' ? history.current.down() : undefined;
+    if (next === undefined) return;
+    e.preventDefault();
+    if (next !== null) setInput(next);
+  };
+
+  const saveCommand = () => {
+    const text = input.trim() ? input : history.current.list().at(-1);
+    if (!text) return;
+    const label = window.prompt('Button label for this command', text);
+    if (label === null) return;
+    setSaved([...saved.filter((c) => c.text !== text), { label: label.trim() || text, text }]);
   };
 
   const s = session.current;
@@ -149,34 +257,71 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
     setShowUnleveled(false);
   };
 
+  const status = link
+    ? `● ${link.name}`
+    : waiting && lastPort
+      ? `◌ waiting for ${portLabel(lastPort)}…`
+      : !useSim && lastPort
+        ? `○ last port: ${portLabel(lastPort)}`
+        : '○ not connected';
+
   return (
     <div className="view serial" style={{ display: active ? undefined : 'none' }}>
       <div className="toolbar">
         <label>
           Source
-          <select value={useSim ? 'sim' : 'port'} onChange={(e) => setUseSim(e.target.value === 'sim')} disabled={!!link}>
+          <select value={useSim ? 'sim' : 'port'} onChange={(e) => setUseSim(e.target.value === 'sim')} disabled={!!link || waiting}>
             <option value="port" disabled={!isWebSerialSupported()}>Serial port</option>
             <option value="sim">Simulator</option>
           </select>
         </label>
         <label>
           Baud
-          <select value={baud} onChange={(e) => setBaud(Number(e.target.value))} disabled={!!link || useSim}>
+          <select value={baud} onChange={(e) => setBaud(Number(e.target.value))} disabled={!!link || waiting || useSim}>
             {BAUDS.map((b) => <option key={b} value={b}>{b.toLocaleString()}</option>)}
           </select>
         </label>
         <label>
           Format
-          <select value={format} onChange={(e) => setFormat(e.target.value)} disabled={!!link || useSim}>
+          <select value={format} onChange={(e) => setFormat(e.target.value)} disabled={!!link || waiting || useSim}>
             {Object.keys(FORMATS).map((k) => <option key={k}>{k}</option>)}
           </select>
         </label>
         {link ? (
           <button className="primary danger" onClick={disconnect}>Disconnect</button>
+        ) : waiting ? (
+          <button className="primary danger" onClick={cancelReconnect}>Stop waiting</button>
         ) : (
-          <button className="primary" onClick={connect}>Connect</button>
+          <>
+            <button
+              className="primary"
+              onClick={() => connect()}
+              title={!useSim && lastPort ? `Reopen ${portLabel(lastPort)} if it is plugged in, else pick a port` : 'Pick a port'}
+            >
+              Connect
+            </button>
+            {!useSim && lastPort && (
+              <button className="small" onClick={() => connect(true)} title="Pick a different serial port">Choose…</button>
+            )}
+          </>
         )}
-        <span className="muted linkname">{link ? `● ${link.name}` : '○ not connected'}</span>
+        <span className="muted linkname">{status}</span>
+        <label className="check" title="When the port disappears (unplugged, board re-enumerated), reopen it as soon as it is back">
+          <input type="checkbox" checked={autoReconnect} onChange={(e) => setAutoReconnect(e.target.checked)} disabled={useSim} />
+          Auto-reconnect
+        </label>
+        <button
+          className="small"
+          onClick={resetTarget}
+          disabled={!resetVia || !!f.busy}
+          title={
+            resetVia
+              ? `Reset the target through the ${resetVia} and keep watching, to capture the boot log. Connecting the ST-LINK halts the core; this also starts it again.`
+              : 'Connect an ST-LINK in the Connection panel to reset the target from here'
+          }
+        >
+          ⟲ Reset target
+        </button>
         <span className="grow" />
         <button
           className={'small plaintoggle' + (plain ? ' on' : '')}
@@ -242,14 +387,35 @@ export function SerialView({ f, active }: { f: Flasher; active: boolean }) {
         )}
       </div>
 
+      <div className="macros">
+        <span className="muted">Saved:</span>
+        {saved.map((c) => (
+          <span key={c.text} className="macro">
+            <button className="small" onClick={() => void sendText(c.text)} disabled={!link} title={`Send "${c.text}"`}>{c.label}</button>
+            <button className="small x" onClick={() => setSaved(saved.filter((x) => x !== c))} title={`Remove "${c.label}"`} aria-label={`Remove ${c.label}`}>
+              ×
+            </button>
+          </span>
+        ))}
+        <button
+          className="small"
+          onClick={saveCommand}
+          disabled={!input.trim() && !historyList.length}
+          title="Save the command in the box (or the last one sent) as a one-click button"
+        >
+          + Save command
+        </button>
+        {!saved.length && <span className="muted">none yet. Type a command and click “+ Save command”.</span>}
+      </div>
+
       <div className="sendbar">
         <input
           className="mono"
-          placeholder={link ? 'Send to the device (Enter)' : 'Connect to send'}
+          placeholder={link ? 'Send to the device (Enter; ↑/↓ for history)' : 'Connect to send'}
           value={input}
           disabled={!link}
           onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && void send()}
+          onKeyDown={onSendKey}
         />
         <select value={eol} onChange={(e) => setEol(e.target.value)} title="Line ending added to what you send">
           {Object.keys(EOL).map((k) => <option key={k}>{k}</option>)}

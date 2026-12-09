@@ -15,7 +15,7 @@ The ST-LINK and USB DFU paths are written to spec but have not yet been run on r
 | Branch | `master` (deploys on every push) |
 | Stack | TypeScript 5.6, React 18, Vite 5.4, Vitest 2.1 |
 | Browser APIs | Web Serial (UART), WebUSB (ST-LINK, DFU); Chromium only |
-| Tests | 144 unit and integration tests, all passing, no hardware needed |
+| Tests | 153 unit and integration tests, all passing, no hardware needed |
 | Design doc | [ARCHITECTURE.md](ARCHITECTURE.md) |
 
 ## Architecture
@@ -76,7 +76,7 @@ ST-LINK flash programming by family:
 
 SWO trace: live ITM console over ST-LINK (WebUSB, no OpenOCD), decoders copied from DD-SWOV. Families: F1, F2, F3, F4, F7, G4, L4, WB, L5, U5. Tested on hardware (STM32F722 + ST-LINK/V2-1), a fake probe and a simulated stream.
 
-Serial monitor: UART log console over Web Serial. Shows Error/Warn/Info/Debug/Verbose levels (ESP-IDF, Zephyr and keyword formats), filters by tag and regex, shows ANSI colours, has a plain-text toggle, and sends lines with a chosen line ending. Tested with the simulated device in headless Chrome and on hardware (STM32F722 USART2 through the ST-LINK/V2-1 VCP on a Nucleo MB1136, 115200 8N1).
+Serial monitor: UART log console over Web Serial. Shows Error/Warn/Info/Debug/Verbose levels (ESP-IDF, Zephyr and keyword formats), filters by tag and regex, shows ANSI colours, has a plain-text toggle, and sends lines with a chosen line ending, with ↑/↓ history and saved one-click commands. It can reset the target through the ST-LINK to capture the boot log, and reopens the port by itself after an unplug. Tested with the simulated device in headless Chrome and on hardware (STM32F722 USART2 through the ST-LINK/V2-1 VCP on a Nucleo MB1136, 115200 8N1).
 
 File formats: Intel HEX, Motorola S-record, ELF32 (PT_LOAD at physical address) and raw BIN with a chosen base address.
 
@@ -144,4 +144,4 @@ The next step is a hardware bench test of all three real interfaces (P0); new fe
 | 15 | Bench-test SWO capture on a Nucleo-F411/F446 and an ST-LINK V3 board | P0 | In progress | Done 2026-12-09 on STM32F722RET6 + ST-LINK/V2-1 (V2J48): clock detected (HSI 16 MHz), 2 Mbaud, 0 invalid/sync losses/overflows, text + float32 + uint ports correct. Left: F4/L4 board, STLINK-V3, reset-on-start |
 | 16 | Port DD-SWOV's plotter, DWT profiler and ELF symbols into the SWO tab | P2 | Not started | Data ports plot live; exception trace and PC sampling show interrupt and hotspot tables |
 | 17 | SWO for STM32H7 (SWO unit at 0x5C003000, separate trace clock) | P2 | Not started | printf captured on an H743 Nucleo |
-| 18 | Test the Serial monitor on hardware (ST-LINK VCP and a USB-UART adapter) | P1 | In progress | Done 2026-12-09 on STM32F722 + ST-LINK/V2-1 VCP (MB1136) at 115200: test log lines received and shown. Left: confirm each level badge and plain mode on hardware, USB-UART adapter, 921600, 10-minute run. Target: Logs from a board at 115200 and 921600 shown with correct levels, and no lost lines over 10 minutes |
+| 18 | Test the Serial monitor on hardware (ST-LINK VCP and a USB-UART adapter) | P1 | In progress | Done 2026-12-09 on STM32F722 + ST-LINK/V2-1 VCP (MB1136) at 115200: test log lines received and shown. Reset target via ST-LINK checked on the same board. Left: confirm each level badge and plain mode on hardware, auto-reconnect after a real unplug, USB-UART adapter, 921600, 10-minute run. Target: Logs from a board at 115200 and 921600 shown with correct levels, and no lost lines over 10 minutes |

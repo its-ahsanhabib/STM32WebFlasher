@@ -163,6 +163,10 @@ export class StlinkProgrammer implements Programmer {
       onDone?.(i + 1);
     }
   }
+  /** Hardware-independent reset (SYSRESETREQ over SWD); flash is locked first and SWO trace stays enabled. */
+  resetTarget() {
+    return this.run();
+  }
   async run() {
     if (this.unlocked) {
       await this.drv.lock();

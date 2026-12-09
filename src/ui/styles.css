@@ -221,3 +221,9 @@ button.lvl-V.on { border-color: #7d8796; color: #b7c0cc; }
 .swobody.plain .mline .x { color: var(--text); font-style: normal; }
 .sendbar { display: flex; gap: 8px; align-items: center; }
 .sendbar input { flex: 1; min-width: 160px; }
+.macros { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; }
+.macro { display: inline-flex; }
+.macro button:first-child { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.macro button.x { border-left: none; border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 3px 7px; color: var(--muted); }
+.macro button.x:hover { color: #ff9b9b; }
+.view.serial input.swofilter { width: auto; flex: 1 1 140px; min-width: 110px; max-width: 220px; }

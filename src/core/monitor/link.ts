@@ -5,6 +5,8 @@ export interface MonitorLink {
   readonly name: string;
   write(data: Uint8Array): Promise<void>;
   setSignals?(s: { dataTerminalReady?: boolean; requestToSend?: boolean }): Promise<void>;
+  /** Restarts the simulated firmware (the real target is reset through the programmer instead). */
+  resetTarget?(): Promise<void>;
   close(): Promise<void>;
 }
 
@@ -32,26 +34,32 @@ export async function openSerialMonitor(
   let closing = false;
   let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   const pump = (async () => {
-    while (port.readable && !closing) {
+    let ended = false;
+    while (port.readable && !closing && !ended) {
       reader = port.readable.getReader();
       try {
         for (;;) {
           const { value, done } = await reader.read();
-          if (done) break;
+          if (done) {
+            ended = true; // stream finished: cancelled by close(), or the device is gone
+            break;
+          }
           if (value?.length) onData(value);
         }
       } catch (e) {
         if (closing) break;
         // Framing, parity and break errors are recoverable: take a new reader and go on.
-        if ((e as DOMException).name === 'NetworkError') {
-          closing = true;
-          onClose('The serial device was disconnected');
-          return;
-        }
+        if ((e as DOMException).name === 'NetworkError') break;
       } finally {
         reader.releaseLock();
         reader = null;
       }
+    }
+    // The stream ended without close(): the device went away (unplugged or re-enumerated).
+    if (!closing) {
+      closing = true;
+      await port.close().catch(() => undefined);
+      onClose('The serial device was disconnected');
     }
   })();
   const info = port.getInfo();
@@ -83,16 +91,21 @@ const C = { E: '\x1b[0;31m', W: '\x1b[0;33m', I: '\x1b[0;32m', D: '', V: '', res
 /** A pretend ESP-IDF style firmware, for trying the monitor without hardware. Echoes what it is sent. */
 export function openSimulatedMonitor(onData: (chunk: Uint8Array) => void, onClose: (error?: string) => void): MonitorLink {
   const enc = new TextEncoder();
-  const t0 = Date.now();
+  let t0 = Date.now();
   let n = 0;
   const log = (lvl: keyof typeof C, tag: string, msg: string) => {
     const ms = Date.now() - t0;
     const color = C[lvl];
     onData(enc.encode(`${color}${lvl} (${ms}) ${tag}: ${msg}${color ? C.reset : ''}\r\n`));
   };
-  onData(enc.encode('\r\nSTM32 boot, reset cause: POR\r\n'));
-  log('I', 'main', 'firmware v1.4.2 built Dec  9 2026');
-  log('I', 'clock', 'SYSCLK 216 MHz, HCLK 216 MHz');
+  const boot = (cause: string) => {
+    t0 = Date.now();
+    n = 0;
+    onData(enc.encode(`\r\nSTM32 boot, reset cause: ${cause}\r\n`));
+    log('I', 'main', 'firmware v1.4.2 built Dec  9 2026');
+    log('I', 'clock', 'SYSCLK 216 MHz, HCLK 216 MHz');
+  };
+  boot('POR');
   const timer = setInterval(() => {
     n++;
     log('I', 'adc', `ch0=${2048 + Math.round(900 * Math.sin(n / 6))} mV`);
@@ -107,6 +120,9 @@ export function openSimulatedMonitor(onData: (chunk: Uint8Array) => void, onClos
     async write(data) {
       const s = new TextDecoder().decode(data).trim();
       if (s) setTimeout(() => log('I', 'console', `received "${s}"`), 30);
+    },
+    async resetTarget() {
+      boot('SYSRESETREQ');
     },
     async close() {
       clearInterval(timer);

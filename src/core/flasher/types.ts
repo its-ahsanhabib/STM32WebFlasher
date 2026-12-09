@@ -35,4 +35,6 @@ export interface Programmer {
   readonly optionBytes?: OptionBytesAccess | null;
   /** SWO trace capture; null or absent when this interface cannot capture SWO. */
   readonly swo?: SwoSource | null;
+  /** Resets the target and lets the application run while staying connected; absent when this interface cannot. */
+  resetTarget?(): Promise<void>;
 }
